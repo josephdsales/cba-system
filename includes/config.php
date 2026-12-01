@@ -101,6 +101,17 @@ function e($v): string {
     return htmlspecialchars((string)($v ?? ''), ENT_QUOTES, 'UTF-8');
 }
 
+// Escape + turn newlines into <br>. Used for imported questions, whose text and
+// options can span several lines (code snippets). Leading spaces are kept as
+// &nbsp; so code indentation stays visible (HTML collapses plain spaces).
+function ebr($v): string {
+    $s = e($v);
+    $s = preg_replace_callback('/^ +/m', function ($m) {
+        return str_replace(' ', '&nbsp;', $m[0]);
+    }, $s);
+    return nl2br($s, false);
+}
+
 // =============================================
 // Database-backed session handler
 // Survives Render free-tier spin-down (ephemeral filesystem wiped on sleep)

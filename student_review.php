@@ -66,7 +66,7 @@ include __DIR__ . '/includes/header.php';
   $partial = (!$ok && !$pending && $earned > 0);
 ?>
 <div class="q">
-  <h3><?= $i++ ?>. <?= e($q['question_text']) ?>
+  <h3><?= $i++ ?>. <?= ebr($q['question_text']) ?>
     <?php if ($q['qtype'] === 'mcq'): ?>
       <span class="hint">[mcq]</span>
     <?php elseif ($q['qtype'] === 'truefalse'): ?>
@@ -84,7 +84,7 @@ include __DIR__ . '/includes/header.php';
     <?php foreach (['A' => $q['option_a'], 'B' => $q['option_b'], 'C' => $q['option_c'], 'D' => $q['option_d']] as $L => $opt): ?>
       <?php if ($opt !== null && $opt !== ''): ?>
       <div class="opt"<?= $mine_letter === $L ? ' style="border-width:2px;font-weight:700;' . ($ok ? 'border-color:#16a34a;background:#f0fdf4' : 'border-color:#dc2626;background:#fef2f2') . '"' : '' ?>>
-        <b><?= $L ?>.</b> <?= e($opt) ?>
+        <b><?= $L ?>.</b> <?= ebr($opt) ?>
         <?php if ($mine_letter === $L): ?><small class="hint">— your answer <?= $ok ? '✔' : '✘' ?></small><?php endif; ?>
       </div>
       <?php endif; ?>

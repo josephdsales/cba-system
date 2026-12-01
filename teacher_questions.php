@@ -130,9 +130,14 @@ include __DIR__ . '/includes/header.php';
 </div>
 <?php     $i = 1; foreach ($questions as $q): ?>
 <div class="q">
-  <h3><?= $i++ ?>. <?= e($q['question_text']) ?> <small class="hint">[<?= e($q['qtype']) ?> · <?= $q['points'] ?> pt(s)]</small></h3>
+  <h3><?= $i++ ?>. <?= ebr($q['question_text']) ?> <small class="hint">[<?= e($q['qtype']) ?> · <?= $q['points'] ?> pt(s)]</small></h3>
   <?php if ($q['qtype'] === 'mcq'): ?>
-    <div class="hint">A. <?= e($q['option_a']) ?> · B. <?= e($q['option_b']) ?> · C. <?= e($q['option_c']) ?> · D. <?= e($q['option_d']) ?> → <b>Answer: <?= e($q['correct_answer']) ?></b></div>
+    <div class="hint">
+      <?php foreach (['a', 'b', 'c', 'd'] as $ok_): $ov = $q['option_' . $ok_]; if ($ov === null || $ov === '') continue; ?>
+      <div><?= strtoupper($ok_) ?>. <?= ebr($ov) ?></div>
+      <?php endforeach; ?>
+      <div><b>Answer: <?= e($q['correct_answer']) ?></b></div>
+    </div>
   <?php elseif ($q['qtype'] === 'arrangingsteps'): ?>
     <div class="hint">Steps:<br>
       <?php

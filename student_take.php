@@ -225,11 +225,11 @@ include __DIR__ . '/includes/header.php';
   <input type="hidden" name="auto_submitted" id="auto-submitted" value="0">
     <?php $i = 1; foreach ($questions as $q): ?>
   <div class="q">
-    <h3><?= $i++ ?>. <?= e($q['question_text']) ?> <small class="hint">(<?= $q['points'] ?> pt)</small></h3>
+    <h3><?= $i++ ?>. <?= ebr($q['question_text']) ?> <small class="hint">(<?= $q['points'] ?> pt)</small></h3>
     <?php if ($q['qtype'] === 'mcq'): ?>
       <?php foreach (['A' => $q['option_a'], 'B' => $q['option_b'], 'C' => $q['option_c'], 'D' => $q['option_d']] as $L => $opt): ?>
         <?php if ($opt !== null && $opt !== ''): ?>
-        <label class="opt"><input type="radio" name="q_<?= $q['id'] ?>" value="<?= $L ?>" required> <b><?= $L ?>.</b> <?= e($opt) ?></label>
+        <label class="opt"><input type="radio" name="q_<?= $q['id'] ?>" value="<?= $L ?>" required> <b><?= $L ?>.</b> <?= ebr($opt) ?></label>
         <?php endif; ?>
       <?php endforeach; ?>
     <?php elseif ($q['qtype'] === 'truefalse'): ?>

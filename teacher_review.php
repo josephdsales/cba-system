@@ -62,14 +62,14 @@ include __DIR__ . '/includes/header.php';
   $mine = $q['student_answer'] ?? '';
 ?>
 <div class="q">
-  <h3><?= $i++ ?>. <?= e($q['question_text']) ?>
+  <h3><?= $i++ ?>. <?= ebr($q['question_text']) ?>
     <?= $ok ? '<span class="badge b-published">✓ Correct</span>' : '<span class="badge b-closed">✗ Incorrect</span>' ?>
     <small class="hint"><?= e($q['points_earned']) ?>/<?= e($q['points']) ?> pt(s)</small></h3>
   <?php if ($q['qtype'] === 'mcq'): ?>
     <?php foreach (['A' => $q['option_a'], 'B' => $q['option_b'], 'C' => $q['option_c'], 'D' => $q['option_d']] as $L => $opt): ?>
       <?php if ($opt !== null && $opt !== ''): ?>
         <div class="opt">
-          <b><?= $L ?>.</b> <?= e($opt) ?>
+          <b><?= $L ?>.</b> <?= ebr($opt) ?>
           <?php if (strtoupper($q['correct_answer']) === $L): ?><span class="badge b-published">correct answer</span><?php endif; ?>
           <?php if (strtoupper(substr($mine, 0, 1)) === $L): ?><small class="hint">— student's answer</small><?php endif; ?>
         </div>

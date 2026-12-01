@@ -78,7 +78,7 @@ include __DIR__ . '/includes/header.php';
     <input type="hidden" name="attempt_id" value="<?= $grade['id'] ?>">
     <?php $i = 1; foreach ($essays as $es): ?>
     <div class="q">
-      <h3><?= $i++ ?>. <?= e($es['question_text']) ?> <small class="hint">(max <?= $es['points'] ?> pts)</small></h3>
+      <h3><?= $i++ ?>. <?= ebr($es['question_text']) ?> <small class="hint">(max <?= $es['points'] ?> pts)</small></h3>
       <p style="white-space:pre-wrap;background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px"><?= e($es['student_answer'] ?? '(blank)') ?></p>
       <label>Points (0–<?= $es['points'] ?>)</label>
       <input type="number" name="pts_<?= $es['aid'] ?>" min="0" max="<?= $es['points'] ?>" value="<?= e($es['points_earned'] ?? 0) ?>" required>
