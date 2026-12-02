@@ -61,21 +61,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
             if ($qid > 0) {
-                // Remember the old marking scheme — student scores only need
-                // recalculating when the marks themselves changed.
-                $ost = db()->prepare('SELECT qtype, points, correct_answer, steps_data FROM questions WHERE id=? AND exam_id=?');
-                $ost->execute([$qid, $exam_id]);
-                $old = $ost->fetch();
-
                 $st = db()->prepare('UPDATE questions SET question_text=?, qtype=?, option_a=?, option_b=?, option_c=?, option_d=?, steps_data=?, correct_answer=?, points=? WHERE id=? AND exam_id=?');
                 $st->execute([$text, $qtype, $oa ?: null, $ob ?: null, $oc ?: null, $od ?: null, $steps_data ?: null, $correct_answer, $points, $qid, $exam_id]);
 
-                $marksChanged = !$old
-                    || (string)$old['qtype'] !== (string)$qtype
-                    || (int)$old['points'] !== $points
-                    || (string)$old['correct_answer'] !== (string)$correct_answer
-                    || (string)($old['steps_data'] ?? '') !== (string)($steps_data ?? '');
-                $regraded = $marksChanged ? regrade_exam_attempts($exam_id) : 0;
+                // Always re-score the exam's submitted attempts. This is
+                // idempotent — attempts whose stored marks already match are
+                // not written and not counted — and it also self-heals scores
+                // left stale by edits made before this feature existed (or by
+                // an answer that was already the stored value).
+                $regraded = regrade_exam_attempts($exam_id);
                 set_flash('Question updated.' . ($regraded ? " Scores recalculated for $regraded submitted attempt(s)." : ''));
             } else {
                 $st = db()->prepare('SELECT COALESCE(MAX(sort_order),0)+1 n FROM questions WHERE exam_id=?');
@@ -94,6 +88,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         set_flash('Question deleted.' . ($regraded ? " Scores recalculated for $regraded submitted attempt(s)." : ''));
         header("Location: teacher_questions.php?exam_id=$exam_id"); exit;
     }
+    if ($action === 'regrade') {
+        // One-click repair: re-score every submitted attempt of this exam
+        // (idempotent — already-correct attempts are left untouched).
+        $regraded = regrade_exam_attempts($exam_id);
+        set_flash($regraded
+            ? "Scores recalculated for $regraded submitted attempt(s)."
+            : 'Scores were already up to date — nothing to recalculate.');
+        header("Location: teacher_questions.php?exam_id=$exam_id"); exit;
+    }
 }
 
 $st = db()->prepare('SELECT * FROM questions WHERE exam_id=? ORDER BY sort_order, id');
@@ -105,6 +108,13 @@ include __DIR__ . '/includes/header.php';
   <p class="hint">Exam: <b><?= e($exam['title']) ?></b> · <?= count($questions) ?> question(s) ·
   <a href="teacher_import.php?exam_id=<?= $exam_id ?>">Import from Word (.docx)</a> ·
   <a href="teacher_exams.php">Back to exams</a></p>
+  <form method="post" style="margin:8px 0 0" onsubmit="return confirm('Recalculate all student scores for this exam now?')">
+    <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
+    <input type="hidden" name="action" value="regrade">
+    <input type="hidden" name="exam_id" value="<?= $exam_id ?>">
+    <button class="btn small" type="submit">↻ Recalculate student scores</button>
+    <small class="hint">Re-scores every submitted attempt against the current correct answers (safe to run any time; already-correct scores are untouched).</small>
+  </form>
 </div>
 <div class="card">
   <h3 style="margin-top:0"><?= $edit ? 'Edit question #' . $edit['id'] : 'Add question' ?></h3>
