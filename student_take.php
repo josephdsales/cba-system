@@ -150,28 +150,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     foreach ($questions as $q) {
         $ans = trim($_POST['q_' . $q['id']] ?? '');
         $correct = false;
+        $earned = 0;
         if ($q['qtype'] === 'essay') {
             $needs_grading = 1;
-            $earned = 0; // Essays get 0 until teacher grades
-        } elseif ($q['qtype'] === 'mcq') {
-            $correct = (strtoupper(substr($ans, 0, 1)) === strtoupper($q['correct_answer']));
-            $earned = $correct ? $q['points'] : 0;
-        } elseif ($q['qtype'] === 'truefalse') {
-            $correct = (strtolower($ans) === strtolower($q['correct_answer']));
-            $earned = $correct ? $q['points'] : 0;
-        } elseif ($q['qtype'] === 'arrangingsteps') {
-            $submitted = array_values(array_filter(array_map('trim', explode('-', $ans))));
-            $correct_seq = array_values(array_filter(array_map('trim', explode('-', trim($q['correct_answer'])))));
-            $matches = 0;
-            $total_steps = count($correct_seq);
-            for ($i = 0; $i < min(count($submitted), $total_steps); $i++) {
-                if ($submitted[$i] === $correct_seq[$i]) $matches++;
-            }
-            $correct = $total_steps > 0 && $matches === $total_steps;
-            $earned = $total_steps > 0 ? round($q['points'] * ($matches / $total_steps), 2) : 0;
-        } else { // identification
-            $correct = (strtolower($ans) === strtolower(trim($q['correct_answer'])));
-            $earned = $correct ? $q['points'] : 0;
+            // Essays get 0 until the teacher grades them (teacher_grade.php).
+        } else {
+            // One shared marking routine — also used by regrade_exam_attempts()
+            // when the teacher later fixes a correct answer, so the two can
+            // never disagree.
+            [$correct, $earned] = grade_answer_row($q, $ans);
         }
         $score += $earned;
         $ins->execute([$attempt_id, $q['id'], $ans !== '' ? $ans : null, $correct ? 1 : 0, $earned]);

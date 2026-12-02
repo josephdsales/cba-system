@@ -264,3 +264,127 @@ function is_remedial_assignee(int $exam_id, int $student_id): bool {
         return (bool)$st->fetchColumn();
     } catch (Throwable $e) { return false; }
 }
+
+// Mark one answer against its question with exactly the rules student_take.php
+// uses at submit time (kept here so re-scoring can never drift from scoring).
+// Returns [is_correct(bool), points_earned(float)].
+// Essays are never auto-marked: their points come from teacher_grade.php.
+function grade_answer_row(array $q, $student_answer): array {
+    $ans = trim((string)($student_answer ?? ''));
+    $correct = (string)($q['correct_answer'] ?? '');
+    $points = (float)$q['points'];
+
+    if ($q['qtype'] === 'essay') return [false, 0.0];
+
+    if ($q['qtype'] === 'mcq') {
+        $ok = strtoupper(substr($ans, 0, 1)) === strtoupper($correct);
+    } elseif ($q['qtype'] === 'truefalse') {
+        $ok = strtolower($ans) === strtolower($correct);
+    } elseif ($q['qtype'] === 'arrangingsteps') {
+        $submitted = array_values(array_filter(array_map('trim', explode('-', $ans))));
+        $seq = array_values(array_filter(array_map('trim', explode('-', trim($correct)))));
+        $matches = 0;
+        $steps = count($seq);
+        for ($i = 0; $i < min(count($submitted), $steps); $i++) {
+            if ($submitted[$i] === $seq[$i]) $matches++;
+        }
+        $ok = $steps > 0 && $matches === $steps;
+        return [$ok, $steps > 0 ? round($points * ($matches / $steps), 2) : 0.0];
+    } else { // identification
+        $ok = strtolower($ans) === strtolower(trim($correct));
+    }
+    return [$ok, $ok ? $points : 0.0];
+}
+
+// Re-score every submitted attempt of an exam after its marking scheme changed
+// (correct answer, points, type or steps edited, or a question deleted). Essay
+// answers keep the points the teacher awarded manually. Each attempt's total is
+// rebuilt from the questions that student actually sat for, at current point
+// values — so adding a question later does not change older attempts.
+// Returns the number of submitted attempts re-scored.
+function regrade_exam_attempts(int $exam_id): int {
+    $st = db()->prepare('SELECT passing_percent FROM exams WHERE id=?');
+    $st->execute([$exam_id]);
+    $exam = $st->fetch();
+    if (!$exam) return 0;
+
+    $st = db()->prepare('SELECT id, qtype, points, correct_answer FROM questions WHERE exam_id=?');
+    $st->execute([$exam_id]);
+    $questions = [];
+    $examTotal = 0.0;
+    $hasEssay = false;
+    foreach ($st->fetchAll() as $q) {
+        $questions[(int)$q['id']] = $q;
+        $examTotal += (float)$q['points'];
+        if ($q['qtype'] === 'essay') $hasEssay = true;
+    }
+
+    $st = db()->prepare('SELECT id, student_id, score, total, percentage, needs_grading FROM attempts WHERE exam_id=? AND submitted_at IS NOT NULL');
+    $st->execute([$exam_id]);
+    $attempts = $st->fetchAll();
+    if (!$attempts) return 0;
+
+    $flag_ok = function_exists('has_remedial_flag') && has_remedial_flag();
+    $ansSt = db()->prepare('SELECT id, question_id, student_answer, is_correct, points_earned FROM answers WHERE attempt_id=?');
+    $updAns = db()->prepare('UPDATE answers SET is_correct=?, points_earned=? WHERE id=?');
+    $updAtt = $flag_ok
+        ? db()->prepare('UPDATE attempts SET score=?, total=?, percentage=?, needs_grading=?, is_remedial=? WHERE id=?')
+        : db()->prepare('UPDATE attempts SET score=?, total=?, percentage=?, needs_grading=? WHERE id=?');
+
+    $done = 0;
+    foreach ($attempts as $att) {
+        $ansSt->execute([(int)$att['id']]);
+        $rows = $ansSt->fetchAll();
+
+        $score = 0.0;
+        $total = 0.0;
+        $answersChanged = false;
+        foreach ($rows as $a) {
+            $q = $questions[(int)$a['question_id']] ?? null;
+            if (!$q) continue; // question removed (its answers cascade away)
+            $total += (float)$q['points'];
+            if ($q['qtype'] === 'essay') { // manual grading stands
+                $score += (float)$a['points_earned'];
+                continue;
+            }
+            [$ok, $earned] = grade_answer_row($q, $a['student_answer']);
+            $score += $earned;
+            if ((int)$a['is_correct'] !== ($ok ? 1 : 0) || (float)$a['points_earned'] !== (float)$earned) {
+                $updAns->execute([$ok ? 1 : 0, $earned, (int)$a['id']]);
+                $answersChanged = true;
+            }
+        }
+        if (!$rows) {
+            // No answers recorded (questions were wiped): the student now has
+            // nothing marked — fall back to the exam as it stands.
+            if ($examTotal <= 0) continue;
+            $score = 0.0;
+            $total = $examTotal;
+        }
+        if ($total <= 0) continue;
+
+        $is_remedial = is_remedial_assignee($exam_id, (int)$att['student_id']);
+        [$score, $pct] = apply_remedial_cap((float)$score, (float)$total, (float)$exam['passing_percent'], $is_remedial);
+        $needs = $hasEssay ? (int)$att['needs_grading'] : 0;
+
+        // Only touch (and count) attempts whose stored values really changed,
+        // so the caller's flash message reports an accurate number.
+        $changed = $answersChanged
+            || (float)$att['score'] !== (float)$score
+            || (float)$att['total'] !== (float)$total
+            || (float)$att['percentage'] !== (float)$pct
+            || (int)$att['needs_grading'] !== $needs;
+        if ($flag_ok) {
+            $st2 = db()->prepare('SELECT is_remedial FROM attempts WHERE id=?');
+            $st2->execute([(int)$att['id']]);
+            $oldRem = (int)($st2->fetchColumn() ?: 0);
+            if ($oldRem !== ($is_remedial ? 1 : 0)) $changed = true;
+        }
+        if (!$changed) continue;
+
+        if ($flag_ok) $updAtt->execute([$score, $total, $pct, $needs, $is_remedial ? 1 : 0, (int)$att['id']]);
+        else $updAtt->execute([$score, $total, $pct, $needs, (int)$att['id']]);
+        $done++;
+    }
+    return $done;
+}

@@ -616,7 +616,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $ins->execute([$exam_id, $q['text'], $q['qtype'], $q['a'] ?? null, $q['b'] ?? null, $q['c'] ?? null, $q['d'] ?? null, $q['steps_data'] ?? null, $q['answer'], $q['points'], $n]);
                 $imported++;
             }
-            set_flash("Imported $imported question(s) into '{$exam['title']}'.");
+            // Importing only appends questions, but re-score anyway so any
+            // attempt that had no answers recorded (or stale totals) catches up.
+            $regraded = regrade_exam_attempts($exam_id);
+            set_flash("Imported $imported question(s) into '{$exam['title']}'." . ($regraded ? " Scores recalculated for $regraded submitted attempt(s)." : ''));
             header("Location: teacher_questions.php?exam_id=$exam_id"); exit;
         }
 

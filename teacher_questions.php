@@ -61,9 +61,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
             if ($qid > 0) {
+                // Remember the old marking scheme — student scores only need
+                // recalculating when the marks themselves changed.
+                $ost = db()->prepare('SELECT qtype, points, correct_answer, steps_data FROM questions WHERE id=? AND exam_id=?');
+                $ost->execute([$qid, $exam_id]);
+                $old = $ost->fetch();
+
                 $st = db()->prepare('UPDATE questions SET question_text=?, qtype=?, option_a=?, option_b=?, option_c=?, option_d=?, steps_data=?, correct_answer=?, points=? WHERE id=? AND exam_id=?');
                 $st->execute([$text, $qtype, $oa ?: null, $ob ?: null, $oc ?: null, $od ?: null, $steps_data ?: null, $correct_answer, $points, $qid, $exam_id]);
-                set_flash('Question updated.');
+
+                $marksChanged = !$old
+                    || (string)$old['qtype'] !== (string)$qtype
+                    || (int)$old['points'] !== $points
+                    || (string)$old['correct_answer'] !== (string)$correct_answer
+                    || (string)($old['steps_data'] ?? '') !== (string)($steps_data ?? '');
+                $regraded = $marksChanged ? regrade_exam_attempts($exam_id) : 0;
+                set_flash('Question updated.' . ($regraded ? " Scores recalculated for $regraded submitted attempt(s)." : ''));
             } else {
                 $st = db()->prepare('SELECT COALESCE(MAX(sort_order),0)+1 n FROM questions WHERE exam_id=?');
                 $st->execute([$exam_id]); $n = $st->fetch()['n'];
@@ -77,7 +90,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'delete') {
         $st = db()->prepare('DELETE FROM questions WHERE id=? AND exam_id=?');
         $st->execute([(int)$_POST['qid'], $exam_id]);
-        set_flash('Question deleted.');
+        $regraded = regrade_exam_attempts($exam_id);
+        set_flash('Question deleted.' . ($regraded ? " Scores recalculated for $regraded submitted attempt(s)." : ''));
         header("Location: teacher_questions.php?exam_id=$exam_id"); exit;
     }
 }
