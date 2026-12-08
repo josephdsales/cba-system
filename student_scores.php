@@ -1,6 +1,7 @@
 <?php
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/badges.php';
 require_once __DIR__ . '/includes/schema.php';
 ensure_per_student_retake();
 if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
@@ -17,6 +18,16 @@ if (has_per_student_retake()) {
 }
 $st->execute([$user['id']]);
 $rows = $st->fetchAll();
+
+// Original (pre-remedial) attempts: what the student scored before a remedial
+// retake — powers the clickable 🩺 badge popover (latest non-remedial attempt
+// per exam).
+$origByExam = [];
+$st = db()->prepare("SELECT id, exam_id, score, total, percentage, submitted_at, needs_grading
+    FROM attempts WHERE student_id=? AND submitted_at IS NOT NULL AND is_remedial=0
+    ORDER BY submitted_at DESC, id DESC");
+$st->execute([$user['id']]);
+foreach ($st->fetchAll() as $o) $origByExam[(int)$o['exam_id']] = $o;
 $title = 'My Scores';
 include __DIR__ . '/includes/header.php';
 ?>
@@ -32,7 +43,7 @@ include __DIR__ . '/includes/header.php';
   <tr>
     <td><?= e($r['title']) ?></td><td><?= e($r['score']) ?>/<?= e($r['total']) ?></td>
     <td><b><?= e($r['percentage']) ?>%</b></td>
-    <td><?= !empty($r['needs_grading']) ? '<span class="badge b-draft">FOR CHECKING</span>' : ($r['percentage'] >= $r['passing_percent'] ? '<span class="badge b-published">PASSED</span>' : '<span class="badge b-closed">FAILED</span>') ?><?= !empty($r['is_remedial']) ? ' <span class="badge b-draft" title="Score produced under remedial rules (capped at passing)">🩺 REMEDIAL</span>' : '' ?></td>
+    <td><?= !empty($r['needs_grading']) ? '<span class="badge b-draft">FOR CHECKING</span>' : ($r['percentage'] >= $r['passing_percent'] ? '<span class="badge b-published">PASSED</span>' : '<span class="badge b-closed">FAILED</span>') ?><?= !empty($r['is_remedial']) ? ' ' . remedial_badge($origByExam[(int)$r['exam_id']] ?? null, (float)$r['passing_percent'], 'student_review.php?attempt_id=' . (int)($origByExam[(int)$r['exam_id']]['id'] ?? 0)) : '' ?></td>
     <td><?= e($r['submitted_at']) ?></td>
     <td>
       <div class="btnrow" style="margin:0;gap:4px">

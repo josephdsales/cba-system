@@ -59,3 +59,17 @@ pre.sample { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 
   main.wrap { max-width: none; }
   .card, .q { box-shadow: none; break-inside: avoid; }
 }
+
+/* ?? REMEDIAL badge popover — click to see the original (pre-remedial) score */
+.rem-wrap { position: relative; display: inline-block; }
+.rem-btn { border: 0; cursor: pointer; font-family: inherit; font-size: .78rem; font-weight: 700; line-height: 1.4; }
+.rem-pop {
+  position: fixed; z-index: 70; display: none; min-width: 240px; max-width: 300px;
+  background: #fff; border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 10px 26px rgba(16, 24, 40, .16); padding: 10px 12px;
+  font-size: .86rem; flex-direction: column; gap: 6px;
+}
+.rem-pop.open { display: flex; }
+.rem-pop .row { display: flex; justify-content: space-between; gap: 14px; align-items: baseline; }
+.rem-pop .row > span:first-child { color: var(--muted); font-weight: 400; }
+.rem-pop .btn { margin-top: 4px; text-align: center; }

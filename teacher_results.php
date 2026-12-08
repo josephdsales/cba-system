@@ -1,6 +1,7 @@
 <?php
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/badges.php';
 require_once __DIR__ . '/includes/schema.php';
 ensure_per_student_retake();
 if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
@@ -47,6 +48,19 @@ if ($sel) {
         WHERE a.exam_id=? AND a.submitted_at IS NOT NULL
         ORDER BY a.percentage DESC");
     $st->execute([$sel, $sel]); $best_rows = $st->fetchAll();
+
+    // Original (pre-remedial) attempts: what a remedial student scored before
+    // the retake — powers the clickable 🩺 badge popover (latest non-remedial
+    // attempt per student; skipped if the is_remedial column is missing).
+    $origByStudent = [];
+    $passing = (float)(reset($mine)['passing_percent'] ?? 50);
+    if ($flag_ok) {
+        $st = db()->prepare("SELECT id, student_id, score, total, percentage, submitted_at, needs_grading
+            FROM attempts WHERE exam_id=? AND submitted_at IS NOT NULL AND is_remedial=0
+            ORDER BY submitted_at DESC, id DESC");
+        $st->execute([$sel]);
+        foreach ($st->fetchAll() as $o) $origByStudent[(int)$o['student_id']] = $o;
+    }
     if ($best_rows) {
         $perc = array_column($best_rows, 'percentage');
         $summary = ['takers' => count($best_rows), 'average' => round(array_sum($perc) / count($perc), 2),
@@ -580,7 +594,7 @@ foreach ($exams as $x) { if ((int)$x['id'] === $sel) { $selTitle = $x['title']; 
   <tr><th>#</th><th><?= sort_link('Student', 'name') ?></th><th>Section</th><th><?= sort_link('Score', 'score') ?></th><th><?= sort_link('%', 'score') ?></th><th><?= sort_link('Submitted', 'date') ?></th><th></th></tr>
   <?php $i = 1; foreach ($best_rows as $r): ?>
   <tr><td><?= $i++ ?></td><td class="student-name"><?= e($r['fullname']) ?></td><td><?= e($r['section_name'] ?? '—') ?></td>
-  <td><?= e($r['score']) ?>/<?= e($r['total']) ?></td><td><b><?= e($r['percentage']) ?>%</b><?= !empty($r['is_remedial']) ? ' <span class="badge b-draft" title="Score produced under remedial rules (capped at passing)">🩺 REMEDIAL</span>' : '' ?></td><td><?= e(date('m-d-Y H:i:s', strtotime($r['submitted_at']))) ?></td>
+  <td><?= e($r['score']) ?>/<?= e($r['total']) ?></td><td><b><?= e($r['percentage']) ?>%</b><?= !empty($r['is_remedial']) ? ' ' . remedial_badge($origByStudent[(int)$r['student_id']] ?? null, $passing, 'teacher_review.php?attempt_id=' . (int)($origByStudent[(int)$r['student_id']]['id'] ?? 0)) : '' ?></td><td><?= e(date('m-d-Y H:i:s', strtotime($r['submitted_at']))) ?></td>
   <td><div class="btnrow" style="margin:0;gap:4px">
     <a class="btn small ghost" href="teacher_review.php?attempt_id=<?= $r['id'] ?>">Review</a>
     <form method="post" action="teacher_results.php?exam_id=<?= $sel ?>" style="margin:0" onsubmit="return confirm('Delete this attempt? The student will be able to retake the exam.');">

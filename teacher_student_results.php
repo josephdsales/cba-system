@@ -4,6 +4,7 @@
 // breakdown, or "PDF" to download a single-attempt report.
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/badges.php';
 require_once __DIR__ . '/includes/schema.php';
 ensure_anti_cheat();
 if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
@@ -51,6 +52,16 @@ if ($q !== '') {
                 ORDER BY a.submitted_at DESC");
             $st->execute([$student_id, $user['id']]);
             $attempts = $st->fetchAll();
+
+            // Original (pre-remedial) attempts: what the student scored before
+            // a remedial retake — powers the clickable 🩺 badge popover
+            // (latest non-remedial attempt per exam).
+            $origByExam = [];
+            $st = db()->prepare("SELECT id, exam_id, score, total, percentage, submitted_at, needs_grading
+                FROM attempts WHERE student_id=? AND submitted_at IS NOT NULL AND is_remedial=0
+                ORDER BY submitted_at DESC, id DESC");
+            $st->execute([$student_id]);
+            foreach ($st->fetchAll() as $o) $origByExam[(int)$o['exam_id']] = $o;
         }
     }
 }
@@ -121,7 +132,9 @@ include __DIR__ . '/includes/header.php';
                 $statusBadge .= ' <span class="badge b-draft" title="Tab switches during the exam (finished normally)">⚠ ' . (int)$a['tab_violations'] . ' tab switch' . ((int)$a['tab_violations'] === 1 ? '' : 'es') . '</span>';
             }
             if (!empty($a['is_remedial'])) {
-                $statusBadge .= ' <span class="badge b-draft" title="Score produced under remedial rules (capped at passing)">🩺 REMEDIAL</span>';
+                $orig = $origByExam[(int)$a['exam_id']] ?? null;
+                $statusBadge .= ' ' . remedial_badge($orig, (float)($a['passing_percent'] ?? 50),
+                    'teacher_review.php?attempt_id=' . (int)($orig['id'] ?? 0) . '&q=' . urlencode($q) . '&student_id=' . (int)$selStudent['id']);
             }
           ?>
           <tr style="border-bottom:1px solid var(--line)">
