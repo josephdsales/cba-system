@@ -11,8 +11,8 @@ $flash_msg = flash();
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title><?= e($title) ?> | <?= e(APP_NAME) ?></title>
-<link rel="stylesheet" href="assets/style.css">
-<script defer src="assets/app.js"></script>
+<link rel="stylesheet" href="assets/style.css?v=<?= (int)filemtime(__DIR__ . '/../assets/style.css') ?>">
+<script defer src="assets/app.js?v=<?= (int)filemtime(__DIR__ . '/../assets/app.js') ?>"></script>
 </head>
 <body>
 <header class="topbar">

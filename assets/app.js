@@ -42,6 +42,7 @@
   function close() {
     if (!open) return;
     open.pop.classList.remove('open');
+    open.pop.style.display = 'none';
     open.btn.setAttribute('aria-expanded', 'false');
     open = null;
   }
@@ -68,6 +69,7 @@
       close();
       open = { btn: btn, pop: pop };
       pop.classList.add('open');
+      pop.style.display = 'flex';
       btn.setAttribute('aria-expanded', 'true');
       place();
       return;

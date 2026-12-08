@@ -33,7 +33,7 @@ function remedial_badge(?array $orig, float $passing, string $reviewHref): strin
     $date = date('m-d-Y H:i:s', strtotime((string)$orig['submitted_at']));
     return '<span class="rem-wrap">'
         . '<button type="button" class="badge b-draft rem-btn" title="' . e($title) . '" aria-haspopup="dialog" aria-expanded="false">🩺 REMEDIAL</button>'
-        . '<span class="rem-pop" role="dialog" aria-label="Original attempt">'
+        . '<span class="rem-pop" style="display:none" role="dialog" aria-label="Original attempt">'
         . '<b>Original attempt</b>'
         . '<span class="row"><span>Score</span><b>' . e($orig['score']) . '/' . e($orig['total']) . '</b></span>'
         . '<span class="row"><span>%</span><b>' . e($orig['percentage']) . '%</b></span>'
