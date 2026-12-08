@@ -20,7 +20,13 @@ $rows = $st->fetchAll();
 $title = 'My Scores';
 include __DIR__ . '/includes/header.php';
 ?>
-<div class="card"><div class="table-wrap"><table>
+<div class="card">
+  <?php if ($rows): ?>
+  <div class="btnrow" style="margin-top:0;justify-content:flex-end">
+    <a class="btn ghost" href="student_scores_download.php" title="Download a PDF of all your results">⬇ Download All Results (PDF)</a>
+  </div>
+  <?php endif; ?>
+  <div class="table-wrap"><table>
   <tr><th>Exam</th><th>Score</th><th>%</th><th>Result</th><th>Date</th><th></th></tr>
   <?php foreach ($rows as $r): ?>
   <tr>
