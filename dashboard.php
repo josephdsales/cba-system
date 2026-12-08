@@ -35,7 +35,7 @@ if ($user['role'] === 'admin') {
         <div class="btnrow"><a class="btn" href="teacher_exams.php">Open Exams</a><a class="btn ghost" href="teacher_exams.php?action=new">+ New Exam</a><a class="btn ghost" href="teacher_grade.php">Grading (<?= $pend ?>)</a></div></div>
       <div class="card"><h3 style="margin-top:0">👥 Sections (<?= $sec ?>)</h3>
         <p class="hint">Add, edit, delete sections used at student registration.</p>
-        <div class="btnrow"><a class="btn" href="teacher_sections.php">Manage Sections</a><a class="btn ghost" href="teacher_results.php">View Results</a><a class="btn ghost" href="teacher_password.php">🔑 Password</a></div></div>
+        <div class="btnrow"><a class="btn" href="teacher_sections.php">Manage Sections</a><a class="btn ghost" href="teacher_results.php">View Results</a><a class="btn ghost" href="teacher_class_record.php" title="Preview all exams x students per section in a grid, with CSV download">📚 Class Record</a><a class="btn ghost" href="teacher_password.php">🔑 Password</a></div></div>
     </div>
     <?php
 } else {
