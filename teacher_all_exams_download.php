@@ -12,14 +12,39 @@ $user = require_role('teacher');
 // Sections this teacher can see (same rule as sections_manage.php)
 $vis = visible_sections($user['id']);
 
+// Optional section scope (?section_id=) — must be a section this teacher can
+// see; the class-record page and this CSV then show exactly the same view.
+$secId = (int)($_GET['section_id'] ?? 0);
+$secName = '';
+if ($secId > 0) {
+    $secFound = false;
+    foreach ($vis as $v) {
+        if ((int)$v['id'] === $secId) { $secName = $v['name']; $secFound = true; break; }
+    }
+    if (!$secFound) { http_response_code(403); exit('Forbidden'); }
+}
+
 // Exam columns: this teacher's exams that have at least one submission,
 // chronological (left = earliest), like a printed class record.
-$st = db()->prepare("SELECT e.id, e.title, e.created_at
+// Scoped: only exams OF THIS SECTION — assigned to it, open to all sections,
+// or individually assigned to one of its students (same availability rule as
+// student_take.php). Exams of other sections never add blank columns.
+$examSql = "SELECT e.id, e.title, e.created_at
     FROM exams e
     WHERE e.teacher_id=?
-      AND EXISTS (SELECT 1 FROM attempts a WHERE a.exam_id=e.id AND a.submitted_at IS NOT NULL)
-    ORDER BY e.created_at, e.id");
-$st->execute([$user['id']]);
+      AND EXISTS (SELECT 1 FROM attempts a WHERE a.exam_id=e.id AND a.submitted_at IS NOT NULL)";
+$examParams = [$user['id']];
+if ($secId > 0) {
+    $examSql .= " AND (e.section_id IS NULL OR e.section_id = ?
+        OR EXISTS (SELECT 1 FROM exam_students es
+            JOIN users eu ON eu.id=es.student_id
+            WHERE es.exam_id=e.id AND eu.section_id=? AND eu.role='student'))";
+    $examParams[] = $secId;
+    $examParams[] = $secId;
+}
+$examSql .= " ORDER BY e.created_at, e.id";
+$st = db()->prepare($examSql);
+$st->execute($examParams);
 $exams = $st->fetchAll();
 
 // Full student roster — filtered to visible sections (or anyone with an
@@ -55,7 +80,10 @@ foreach ($st->fetchAll() as $r) {
     $best[(int)$r['student_id']][(int)$r['exam_id']] = ['score' => $r['score'], 'percentage' => $r['percentage']];
 }
 
-$filename = 'All-Exams-Class-Record-' . date('Y-m-d') . '.csv';
+$filename = ($secId > 0
+        ? 'Class-Record-' . preg_replace('/[^A-Za-z0-9-_]+/', '_', $secName)
+        : 'All-Exams-Class-Record')
+    . '-' . date('Y-m-d') . '.csv';
 
 header('Content-Type: text/csv; charset=UTF-8');
 header('Content-Disposition: attachment; filename="' . $filename . '"');
@@ -72,9 +100,12 @@ $hasAttempt = [];
 foreach ($best as $sid => $byExam) $hasAttempt[(int)$sid] = true;
 $students = [];
 foreach ($allStudents as $s) {
-    if (in_array((int)$s['section_id'], $visIds, true) || isset($hasAttempt[(int)$s['id']])) {
-        $students[] = $s;
-    }
+    // Scoped = only that section's students; otherwise visible sections +
+    // anyone with attempts, so no student who took a test is ever dropped.
+    $ok = $secId > 0
+        ? (int)$s['section_id'] === $secId
+        : (in_array((int)$s['section_id'], $visIds, true) || isset($hasAttempt[(int)$s['id']]));
+    if ($ok) $students[] = $s;
 }
 // Case-insensitive name sort (same rule as teacher_summary_download.php)
 usort($students, function ($a, $b) {
@@ -109,6 +140,7 @@ foreach ($rest as $k) $ordered[] = $groups[$k];
 
 // Metadata rows
 fputcsv($out, ['Teacher:', $user['fullname']]);
+if ($secId > 0) fputcsv($out, ['Section:', $secName]);
 fputcsv($out, ['All Exams - Class Record by Section']);
 fputcsv($out, ['Date Generated:', date('m-d-Y H:i:s')]);
 fputcsv($out, ['Exams:', count($exams)]);
@@ -117,6 +149,8 @@ fputcsv($out, []);
 
 if (empty($exams)) {
     fputcsv($out, ['No exams with submissions yet.']);
+} elseif (empty($ordered)) {
+    fputcsv($out, [$secId > 0 ? 'No students in this section.' : 'No students found.']);
 } else {
     // One header row per section block so each block sorts/filters standalone
     $header = ['#', 'Student'];

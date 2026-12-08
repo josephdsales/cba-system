@@ -509,7 +509,7 @@ foreach ($exams as $x) { if ((int)$x['id'] === $sel) { $selTitle = $x['title']; 
         <button type="button" class="btn ghost tb-btn" onclick="openMplReportModal()" title="Statistical report: MPL + score summary">📈 Statistical Report</button>
         <button type="button" class="btn ghost tb-btn" onclick="openItemAnalysisModal()" title="Per-question difficulty">📊 Item Analysis</button>
         <?php endif; ?>
-        <a class="btn ghost tb-btn" href="teacher_all_exams_download.php" title="Download all exams for all students, grouped by section (CSV)">⬇ All Exams by Section</a>
+        <a class="btn ghost tb-btn" href="teacher_class_record.php" title="Preview all exams x students per section in a grid, with CSV download">📚 Class Record</a>
         <?php if ($failed_students || !empty($assigned_list) || !empty($sel_allow_global)): ?>
         <button type="button" class="btn ok tb-btn" onclick="openRemedialModal()" title="Create remedial / manage retakes">🩺 Remedial<?= count($failed_students) ? ' <span class="tb-count">' . (int)count($failed_students) . '</span>' : '' ?></button>
         <?php endif; ?>
