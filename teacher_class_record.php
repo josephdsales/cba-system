@@ -27,7 +27,7 @@ if ($section === null && $vis) {
 $exams = [];
 $students = [];
 $best = [];
-$records = [];
+$grid = ['Male' => [], 'Female' => []];
 
 if ($section) {
     // Exam columns: this teacher's exams with >=1 submission that belong to
@@ -46,7 +46,7 @@ if ($section) {
 
     // Full roster of the section — students with no attempts are included:
     // a class record must show who hasn't taken anything yet.
-    $st = db()->prepare("SELECT u.id, u.fullname, u.lastname, u.firstname
+    $st = db()->prepare("SELECT u.id, u.fullname, u.lastname, u.firstname, u.gender
         FROM users u WHERE u.role='student' AND u.section_id=?");
     $st->execute([$secId]);
     $students = $st->fetchAll();
@@ -84,8 +84,10 @@ if ($section) {
         return $c;
     });
 
-    // GRID ROWS: one record per student — score-only cells, Taken, Avg %
+    // GRID ROWS: one record per student — score-only cells, Taken, Avg %.
+    // Male and female are separated; students without a gender are not listed.
     foreach ($students as $s) {
+        if (!in_array($s['gender'] ?? '', ['Male', 'Female'], true)) continue;
         $cells = [];
         $taken = 0;
         $pctSum = 0.0;
@@ -96,7 +98,7 @@ if ($section) {
             $taken++;
             $pctSum += (float)$cell['percentage'];
         }
-        $records[] = [
+        $grid[$s['gender']][] = [
             'fullname' => $s['fullname'],
             'cells' => $cells,
             'taken' => $taken,
@@ -124,7 +126,7 @@ include __DIR__ . '/includes/header.php';
       </select>
     </div>
     <button class="btn" type="submit">Show</button>
-    <?php if ($exams && $records): ?>
+    <?php if ($exams && ($grid['Male'] || $grid['Female'])): ?>
     <a class="btn ghost" href="teacher_all_exams_download.php?section_id=<?= $secId ?>" title="Download this section's class record as CSV">⬇ Download CSV</a>
     <?php endif; ?>
   </form>
@@ -135,11 +137,15 @@ include __DIR__ . '/includes/header.php';
     <p class="hint">No sections available yet.</p>
   <?php elseif (!$exams): ?>
     <p class="hint">No exams with submissions yet.</p>
-  <?php elseif (!$records): ?>
+  <?php elseif (!$grid['Male'] && !$grid['Female']): ?>
     <p class="hint">No students in this section.</p>
   <?php else: ?>
+    <?php $nTotal = count($grid['Male']) + count($grid['Female']); ?>
     <h4 style="margin:16px 0 8px 0">SECTION: <?= e($section['name']) ?>
-      <small class="hint">(<?= count($records) ?> student<?= count($records) === 1 ? '' : 's' ?> · <?= count($exams) ?> exam<?= count($exams) === 1 ? '' : 's' ?>)</small></h4>
+      <small class="hint">(<?= $nTotal ?> student<?= $nTotal === 1 ? '' : 's' ?> · <?= count($exams) ?> exam<?= count($exams) === 1 ? '' : 's' ?>)</small></h4>
+    <?php foreach (['Male' => 'MALE', 'Female' => 'FEMALE'] as $g => $glabel): if (empty($grid[$g])) continue; ?>
+    <h5 style="margin:14px 0 6px 0"><?= $glabel ?>
+      <small class="hint">(<?= count($grid[$g]) ?> student<?= count($grid[$g]) === 1 ? '' : 's' ?>)</small></h5>
     <div style="overflow-x:auto">
       <table style="width:100%;border-collapse:collapse;font-size:.9rem">
         <thead>
@@ -154,7 +160,7 @@ include __DIR__ . '/includes/header.php';
           </tr>
         </thead>
         <tbody>
-          <?php foreach ($records as $i => $rec): ?>
+          <?php foreach ($grid[$g] as $i => $rec): ?>
           <tr style="border-bottom:1px solid var(--line)">
             <td style="padding:8px;text-align:center"><?= $i + 1 ?></td>
             <td style="padding:8px;white-space:nowrap"><?= e($rec['fullname']) ?></td>
@@ -168,6 +174,7 @@ include __DIR__ . '/includes/header.php';
         </tbody>
       </table>
     </div>
+    <?php endforeach; ?>
   <?php endif; ?>
   <!-- GRID:END -->
 </div>

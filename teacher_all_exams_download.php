@@ -49,7 +49,7 @@ $exams = $st->fetchAll();
 
 // Full student roster — filtered to visible sections (or anyone with an
 // attempt, so no student who took a test is ever dropped) in the block below.
-$st = db()->prepare("SELECT u.id, u.fullname, u.lastname, u.firstname, u.section_id, s.name AS section_name
+$st = db()->prepare("SELECT u.id, u.fullname, u.lastname, u.firstname, u.gender, u.section_id, s.name AS section_name
     FROM users u
     LEFT JOIN sections s ON s.id=u.section_id
     WHERE u.role='student'");
@@ -105,7 +105,8 @@ foreach ($allStudents as $s) {
     $ok = $secId > 0
         ? (int)$s['section_id'] === $secId
         : (in_array((int)$s['section_id'], $visIds, true) || isset($hasAttempt[(int)$s['id']]));
-    if ($ok) $students[] = $s;
+    // Gender domain is Male/Female only: students without a gender are not listed.
+    if ($ok && in_array($s['gender'] ?? '', ['Male', 'Female'], true)) $students[] = $s;
 }
 // Case-insensitive name sort (same rule as teacher_summary_download.php)
 usort($students, function ($a, $b) {
@@ -122,8 +123,8 @@ $groups = [];
 foreach ($students as $s) {
     $key = ($s['section_id'] !== null && $s['section_id'] !== '') ? (int)$s['section_id'] : 0;
     $label = ($s['section_name'] ?? '') !== '' ? $s['section_name'] : 'NO SECTION';
-    if (!isset($groups[$key])) $groups[$key] = ['label' => $label, 'students' => []];
-    $groups[$key]['students'][] = $s;
+    if (!isset($groups[$key])) $groups[$key] = ['label' => $label, 'Male' => [], 'Female' => []];
+    $groups[$key][$s['gender']][] = $s;
 }
 $ordered = [];
 foreach ($vis as $v) {
@@ -160,9 +161,13 @@ if (empty($exams)) {
 
     foreach ($ordered as $grp) {
         fputcsv($out, ['SECTION: ' . $grp['label']]);
-        fputcsv($out, $header);
-        $i = 1;
-        foreach ($grp['students'] as $stu) {
+        // Male and female students are listed separately (same as summary)
+        foreach (['Male' => 'MALE', 'Female' => 'FEMALE'] as $g => $glabel) {
+            if (empty($grp[$g])) continue;
+            fputcsv($out, [$glabel]);
+            fputcsv($out, $header);
+            $i = 1;
+            foreach ($grp[$g] as $stu) {
             $row = [$i++, $stu['fullname']];
             $taken = 0;
             $pctSum = 0.0;
@@ -175,9 +180,10 @@ if (empty($exams)) {
             }
             $row[] = $taken;
             $row[] = $taken > 0 ? round($pctSum / $taken, 2) . '%' : '-';
-            fputcsv($out, $row);
+                fputcsv($out, $row);
+            }
+            fputcsv($out, []);
         }
-        fputcsv($out, []);
     }
 }
 
