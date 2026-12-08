@@ -85,14 +85,14 @@ if ($rows) {
     $pdf->addLine('   Male: ' . $gM['reach'] . '/' . $gM['n'] . ' reached | Female: ' . $gF['reach'] . '/' . $gF['n'] . ' reached | All: ' . $gAll['reach'] . '/' . $gAll['n'] . ' reached');
     $pdf->addLine('MPS - Male: ' . ($gM['mps'] === null ? '-' : $gM['mps'] . '%') . ' | Female: ' . ($gF['mps'] === null ? '-' : $gF['mps'] . '%') . ' | All: ' . $gAll['mps'] . '%');
     $pdf->blank();
-    $groups = ['Male' => [], 'Female' => [], 'Other' => []];
+    // Gender domain is Male/Female only: list just these two groups —
+    // students without a gender are not listed.
+    $groups = ['Male' => [], 'Female' => []];
     foreach ($rows as $r) {
-        $g = $r['gender'] ?? 'Other';
-        if (!isset($groups[$g])) $groups[$g] = [];
-        $groups[$g][] = $r;
+        if (in_array($r['gender'] ?? '', ['Male', 'Female'], true)) $groups[$r['gender']][] = $r;
     }
     $i = 1;
-    foreach (['Male' => 'MALE', 'Female' => 'FEMALE', 'Other' => 'OTHERS'] as $g => $label) {
+    foreach (['Male' => 'MALE', 'Female' => 'FEMALE'] as $g => $label) {
         if (empty($groups[$g])) continue;
         $pdf->addLine($label, 11, true, 2);
         $trows = [];

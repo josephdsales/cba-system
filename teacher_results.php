@@ -505,6 +505,7 @@ foreach ($exams as $x) { if ((int)$x['id'] === $sel) { $selTitle = $x['title']; 
       <div class="tb-btns">
         <?php if ($best_rows): ?>
         <a class="btn ghost tb-btn" href="teacher_summary_download.php?exam_id=<?= $sel ?>" title="Download summary of scores as PDF">⬇ Summary PDF</a>
+        <a class="btn ghost tb-btn" href="teacher_summary_excel.php?exam_id=<?= $sel ?>" title="Download summary of scores as Excel">⬇ Summary Excel</a>
         <button type="button" class="btn ghost tb-btn" onclick="openMplReportModal()" title="Statistical report: MPL + score summary">📈 Statistical Report</button>
         <button type="button" class="btn ghost tb-btn" onclick="openItemAnalysisModal()" title="Per-question difficulty">📊 Item Analysis</button>
         <?php endif; ?>
