@@ -25,17 +25,25 @@ if ($sel) {
         ORDER BY a.submitted_at DESC");
     $st->execute([$sel]); $rows = $st->fetchAll();
 
-    // Best attempt per student for summary/analysis (highest percentage)
+    // Best attempt per student for summary/analysis (highest percentage;
+    // ties keep the REMEDIAL attempt, then the latest attempt)
     $st = db()->prepare("SELECT a.*, u.fullname, u.username, u.gender, u.lastname, u.firstname, s.name AS section_name
         FROM attempts a
         JOIN users u ON u.id=a.student_id
         LEFT JOIN sections s ON s.id=u.section_id
         JOIN (
-            SELECT student_id, MAX(percentage) AS max_pct
-            FROM attempts
-            WHERE exam_id=? AND submitted_at IS NOT NULL
-            GROUP BY student_id
-        ) best ON best.student_id=a.student_id AND best.max_pct=a.percentage
+            SELECT bt.id AS best_id
+            FROM attempts bt
+            WHERE bt.exam_id=? AND bt.submitted_at IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM attempts b2
+                WHERE b2.exam_id=bt.exam_id AND b2.student_id=bt.student_id
+                  AND b2.submitted_at IS NOT NULL
+                  AND (b2.percentage > bt.percentage
+                    OR (b2.percentage = bt.percentage AND b2.is_remedial > bt.is_remedial)
+                    OR (b2.percentage = bt.percentage AND b2.is_remedial = bt.is_remedial AND b2.id > bt.id))
+              )
+        ) best ON best.best_id=a.id
         WHERE a.exam_id=? AND a.submitted_at IS NOT NULL
         ORDER BY a.percentage DESC");
     $st->execute([$sel, $sel]); $best_rows = $st->fetchAll();
@@ -315,11 +323,18 @@ if ($sel && $best_rows) {
         FROM questions q LEFT JOIN answers an ON an.question_id=q.id
         LEFT JOIN attempts t ON t.id=an.attempt_id AND t.submitted_at IS NOT NULL
         JOIN (
-            SELECT student_id, MAX(percentage) AS max_pct
-            FROM attempts
-            WHERE exam_id=? AND submitted_at IS NOT NULL
-            GROUP BY student_id
-        ) best ON best.student_id=t.student_id AND best.max_pct=t.percentage
+            SELECT bt.id AS best_id
+            FROM attempts bt
+            WHERE bt.exam_id=? AND bt.submitted_at IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM attempts b2
+                WHERE b2.exam_id=bt.exam_id AND b2.student_id=bt.student_id
+                  AND b2.submitted_at IS NOT NULL
+                  AND (b2.percentage > bt.percentage
+                    OR (b2.percentage = bt.percentage AND b2.is_remedial > bt.is_remedial)
+                    OR (b2.percentage = bt.percentage AND b2.is_remedial = bt.is_remedial AND b2.id > bt.id))
+              )
+        ) best ON best.best_id=t.id
         WHERE q.exam_id=? AND (an.id IS NULL OR t.id IS NOT NULL)
         GROUP BY q.id, q.question_text, q.qtype, q.option_a, q.option_b, q.option_c, q.option_d, q.correct_answer, q.steps_data, q.points
         ORDER BY MIN(q.sort_order), MIN(q.id)");
@@ -350,11 +365,18 @@ if ($sel && $best_rows) {
                     FROM answers an
                     LEFT JOIN attempts t ON t.id=an.attempt_id AND t.submitted_at IS NOT NULL
                     JOIN (
-                        SELECT student_id, MAX(percentage) AS max_pct
-                        FROM attempts
-                        WHERE exam_id=? AND submitted_at IS NOT NULL
-                        GROUP BY student_id
-                    ) best ON best.student_id=t.student_id AND best.max_pct=t.percentage
+                        SELECT bt.id AS best_id
+                        FROM attempts bt
+                        WHERE bt.exam_id=? AND bt.submitted_at IS NOT NULL
+                          AND NOT EXISTS (
+                            SELECT 1 FROM attempts b2
+                            WHERE b2.exam_id=bt.exam_id AND b2.student_id=bt.student_id
+                              AND b2.submitted_at IS NOT NULL
+                              AND (b2.percentage > bt.percentage
+                                OR (b2.percentage = bt.percentage AND b2.is_remedial > bt.is_remedial)
+                                OR (b2.percentage = bt.percentage AND b2.is_remedial = bt.is_remedial AND b2.id > bt.id))
+                          )
+                    ) best ON best.best_id=t.id
                     WHERE an.question_id=? AND t.id IS NOT NULL
                     GROUP BY an.student_answer");
                 $st2->execute([$sel, $r['id']]);
@@ -384,11 +406,18 @@ if ($sel && $best_rows) {
                     FROM answers an
                     LEFT JOIN attempts t ON t.id=an.attempt_id AND t.submitted_at IS NOT NULL
                     JOIN (
-                        SELECT student_id, MAX(percentage) AS max_pct
-                        FROM attempts
-                        WHERE exam_id=? AND submitted_at IS NOT NULL
-                        GROUP BY student_id
-                    ) best ON best.student_id=t.student_id AND best.max_pct=t.percentage
+                        SELECT bt.id AS best_id
+                        FROM attempts bt
+                        WHERE bt.exam_id=? AND bt.submitted_at IS NOT NULL
+                          AND NOT EXISTS (
+                            SELECT 1 FROM attempts b2
+                            WHERE b2.exam_id=bt.exam_id AND b2.student_id=bt.student_id
+                              AND b2.submitted_at IS NOT NULL
+                              AND (b2.percentage > bt.percentage
+                                OR (b2.percentage = bt.percentage AND b2.is_remedial > bt.is_remedial)
+                                OR (b2.percentage = bt.percentage AND b2.is_remedial = bt.is_remedial AND b2.id > bt.id))
+                          )
+                    ) best ON best.best_id=t.id
                     WHERE an.question_id=? AND t.id IS NOT NULL AND an.student_answer IS NOT NULL");
                 $st2->execute([$sel, $r['id']]);
                 $orders = $st2->fetchAll();

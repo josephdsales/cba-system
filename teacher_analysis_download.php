@@ -2,6 +2,8 @@
 // Teacher download: Question analysis (ranked by % correct) as Excel (CSV)
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/schema.php';
+if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
 $user = require_role('teacher');
 
 $exam_id = (int)($_GET['exam_id'] ?? 0);
@@ -31,11 +33,18 @@ $st = db()->prepare("SELECT q.id, q.question_text, q.qtype, q.option_a, q.option
     FROM questions q LEFT JOIN answers an ON an.question_id=q.id
     LEFT JOIN attempts t ON t.id=an.attempt_id AND t.submitted_at IS NOT NULL
     JOIN (
-        SELECT student_id, MAX(percentage) AS max_pct
-        FROM attempts
-        WHERE exam_id=? AND submitted_at IS NOT NULL
-        GROUP BY student_id
-    ) best ON best.student_id=t.student_id AND best.max_pct=t.percentage
+        SELECT bt.id AS best_id
+        FROM attempts bt
+        WHERE bt.exam_id=? AND bt.submitted_at IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM attempts b2
+            WHERE b2.exam_id=bt.exam_id AND b2.student_id=bt.student_id
+              AND b2.submitted_at IS NOT NULL
+              AND (b2.percentage > bt.percentage
+                OR (b2.percentage = bt.percentage AND b2.is_remedial > bt.is_remedial)
+                OR (b2.percentage = bt.percentage AND b2.is_remedial = bt.is_remedial AND b2.id > bt.id))
+          )
+    ) best ON best.best_id=t.id
     WHERE q.exam_id=? AND (an.id IS NULL OR t.id IS NOT NULL)
     GROUP BY q.id, q.question_text, q.qtype, q.option_a, q.option_b, q.option_c, q.option_d, q.correct_answer, q.points
     ORDER BY MIN(q.sort_order), MIN(q.id)");

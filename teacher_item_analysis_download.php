@@ -2,6 +2,8 @@
 // Teacher download: Item Analysis as Excel (CSV) file
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/schema.php';
+if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
 $user = require_role('teacher');
 
 $exam_id = (int)($_GET['exam_id'] ?? 0);
@@ -21,11 +23,18 @@ $st = db()->prepare("SELECT a.*, u.fullname, u.username, u.gender, u.lastname, u
     JOIN users u ON u.id=a.student_id
     LEFT JOIN sections s ON s.id=u.section_id
     JOIN (
-        SELECT student_id, MAX(percentage) AS max_pct
-        FROM attempts
-        WHERE exam_id=? AND submitted_at IS NOT NULL
-        GROUP BY student_id
-    ) best ON best.student_id=a.student_id AND best.max_pct=a.percentage
+        SELECT bt.id AS best_id
+        FROM attempts bt
+        WHERE bt.exam_id=? AND bt.submitted_at IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM attempts b2
+            WHERE b2.exam_id=bt.exam_id AND b2.student_id=bt.student_id
+              AND b2.submitted_at IS NOT NULL
+              AND (b2.percentage > bt.percentage
+                OR (b2.percentage = bt.percentage AND b2.is_remedial > bt.is_remedial)
+                OR (b2.percentage = bt.percentage AND b2.is_remedial = bt.is_remedial AND b2.id > bt.id))
+          )
+    ) best ON best.best_id=a.id
     WHERE a.exam_id=? AND a.submitted_at IS NOT NULL
     ORDER BY a.percentage DESC");
 $st->execute([$exam_id, $exam_id]);
@@ -65,11 +74,18 @@ foreach ($questions as $q) {
         FROM answers an
         LEFT JOIN attempts t ON t.id=an.attempt_id AND t.submitted_at IS NOT NULL
         JOIN (
-            SELECT student_id, MAX(percentage) AS max_pct
-            FROM attempts
-            WHERE exam_id=? AND submitted_at IS NOT NULL
-            GROUP BY student_id
-        ) best ON best.student_id=t.student_id AND best.max_pct=t.percentage
+            SELECT bt.id AS best_id
+            FROM attempts bt
+            WHERE bt.exam_id=? AND bt.submitted_at IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM attempts b2
+                WHERE b2.exam_id=bt.exam_id AND b2.student_id=bt.student_id
+                  AND b2.submitted_at IS NOT NULL
+                  AND (b2.percentage > bt.percentage
+                    OR (b2.percentage = bt.percentage AND b2.is_remedial > bt.is_remedial)
+                    OR (b2.percentage = bt.percentage AND b2.is_remedial = bt.is_remedial AND b2.id > bt.id))
+              )
+        ) best ON best.best_id=t.id
         WHERE an.question_id=? AND t.id IS NOT NULL");
     $st2->execute([$exam_id, $q['id']]);
     $stats = $st2->fetch();
@@ -100,11 +116,18 @@ foreach ($questions as $q) {
             FROM answers an
             LEFT JOIN attempts t ON t.id=an.attempt_id AND t.submitted_at IS NOT NULL
             JOIN (
-                SELECT student_id, MAX(percentage) AS max_pct
-                FROM attempts
-                WHERE exam_id=? AND submitted_at IS NOT NULL
-                GROUP BY student_id
-            ) best ON best.student_id=t.student_id AND best.max_pct=t.percentage
+                SELECT bt.id AS best_id
+                FROM attempts bt
+                WHERE bt.exam_id=? AND bt.submitted_at IS NOT NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM attempts b2
+                    WHERE b2.exam_id=bt.exam_id AND b2.student_id=bt.student_id
+                      AND b2.submitted_at IS NOT NULL
+                      AND (b2.percentage > bt.percentage
+                        OR (b2.percentage = bt.percentage AND b2.is_remedial > bt.is_remedial)
+                        OR (b2.percentage = bt.percentage AND b2.is_remedial = bt.is_remedial AND b2.id > bt.id))
+                  )
+            ) best ON best.best_id=t.id
             WHERE an.question_id=? AND t.id IS NOT NULL AND an.student_answer IS NOT NULL");
         $st3->execute([$exam_id, $q['id']]);
         $orders = $st3->fetchAll();

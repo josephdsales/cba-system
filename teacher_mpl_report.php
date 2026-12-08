@@ -6,6 +6,8 @@
 //   Weighted MPL         = MPL of Male takers + MPL of Female takers
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/schema.php';
+if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
 $user = require_role('teacher');
 
 $exam_id = (int)($_GET['exam_id'] ?? 0);
@@ -18,11 +20,18 @@ if (!$exam) { http_response_code(404); exit('Exam not found.'); }
 $st = db()->prepare("SELECT a.*, u.fullname, u.gender FROM attempts a
     JOIN users u ON u.id=a.student_id
     JOIN (
-        SELECT student_id, MAX(percentage) AS max_pct
-        FROM attempts
-        WHERE exam_id=? AND submitted_at IS NOT NULL
-        GROUP BY student_id
-    ) best ON best.student_id=a.student_id AND best.max_pct=a.percentage
+        SELECT bt.id AS best_id
+        FROM attempts bt
+        WHERE bt.exam_id=? AND bt.submitted_at IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM attempts b2
+            WHERE b2.exam_id=bt.exam_id AND b2.student_id=bt.student_id
+              AND b2.submitted_at IS NOT NULL
+              AND (b2.percentage > bt.percentage
+                OR (b2.percentage = bt.percentage AND b2.is_remedial > bt.is_remedial)
+                OR (b2.percentage = bt.percentage AND b2.is_remedial = bt.is_remedial AND b2.id > bt.id))
+          )
+    ) best ON best.best_id=a.id
     WHERE a.exam_id=? AND a.submitted_at IS NOT NULL");
 $st->execute([$exam_id, $exam_id]);
 $rows = $st->fetchAll();
