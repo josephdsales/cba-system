@@ -7,19 +7,35 @@ class MiniPDF {
     private $cur = [];
     private $y = 800;
     private $footer = '';
-    const LEFT = 50; const TOP = 800; const BOTTOM = 50; const PW = 595;
+    private $footerCenter = false;
+    private $footerColor = null;
+    private $headerSegs = null;
+    const LEFT = 50; const TOP = 800; const BOTTOM = 50; const PW = 595; const PH = 842;
 
-    public function setFooter(string $text): void {
+    // $text may contain "\n" for multiple lines (first line is drawn bold,
+    // matching the site footer's bold school name). $center centers the lines
+    // like includes/footer.php; default false keeps the classic left-aligned
+    // single-line footer used by existing PDFs. $color = [r,g,b] (null = black).
+    public function setFooter(string $text, bool $center = false, ?array $color = null): void {
         $this->footer = $text;
+        $this->footerCenter = $center;
+        $this->footerColor = $color;
     }
 
-    public function addLine(string $text, int $size = 11, bool $bold = false, int $gap = 0): void {
+    // Colored bar at the top of every page, like the site topbar.
+    // $left/$right: segments [['text'=>..., 'color'=>[r,g,b], 'bold'=>bool,
+    // 'size'=>float], ...] — left-aligned from LEFT, right-aligned to PW-LEFT.
+    public function setHeader(array $left, array $right, array $bg, float $height = 28): void {
+        $this->headerSegs = ['left' => $left, 'right' => $right, 'bg' => $bg, 'height' => $height];
+    }
+
+    public function addLine(string $text, int $size = 11, bool $bold = false, int $gap = 0, ?array $color = null): void {
         $h = $size * 1.35;
         foreach ($this->wrap($text, $size) as $w) {
             if ($this->y < self::BOTTOM) {
                 $this->pages[] = $this->cur; $this->cur = []; $this->y = self::TOP;
             }
-            $this->cur[] = ['t', $size, $bold, self::LEFT, $this->y, $w];
+            $this->cur[] = ['t', $size, $bold, self::LEFT, $this->y, $w, $color];
             $this->y -= $h;
         }
         $this->y -= $gap;
@@ -29,33 +45,61 @@ class MiniPDF {
         for ($i = 0; $i < $n; $i++) $this->addLine(' ');
     }
 
-    // Bordered table. $widths must sum to <= 495. Header is drawn once (not repeated on page breaks).
-    public function table(array $headers, array $widths, array $rows, int $size = 9): void {
+    // Bordered table. $widths must sum to <= 495. Header is drawn once (not
+    // repeated on page breaks). $opts (all optional — defaults = legacy look):
+    //   border      => [r,g,b] cell border color (default black)
+    //   headerFill  => [r,g,b]|null header cell background (default 0.9 gray)
+    //   headerColor => [r,g,b]|null header text color (default black)
+    //   headerBold  => bool (default true)
+    // Cells may be strings or specs:
+    //   ['text' => ..., 'color' => [r,g,b], 'fill' => [r,g,b]|null, 'bold' => bool]
+    //   ['runs' => [[text, color], ...]]  // multiple colored runs in one cell
+    public function table(array $headers, array $widths, array $rows, int $size = 9, array $opts = []): void {
         $rowH = 16;
+        $border = $opts['border'] ?? [0, 0, 0];
+        $hFill = array_key_exists('headerFill', $opts) ? $opts['headerFill'] : 0.9;
+        $hColor = $opts['headerColor'] ?? null;
+        $hBold = $opts['headerBold'] ?? true;
         $total = array_sum($widths);
         $avail = self::PW - self::LEFT * 2;
         if ($total > $avail) { $scale = $avail / $total; foreach ($widths as &$w) $w = $w * $scale; unset($w); }
-        $drawRow = function (array $cells, bool $bold, $fill) use ($widths, $rowH, $size) {
+        $drawRow = function (array $cells, bool $bold, $fill, ?array $color) use ($widths, $rowH, $size, $border) {
             if ($this->y - $rowH < self::BOTTOM) {
                 $this->pages[] = $this->cur; $this->cur = []; $this->y = self::TOP;
             }
             $x = self::LEFT; $yTop = $this->y;
             foreach ($cells as $i => $c) {
                 $w = $widths[$i];
-                $this->cur[] = ['r', $x, $yTop - $rowH, $w, $rowH, $fill];
-                $maxChars = max(4, (int)(($w - 6) / ($size * 0.52)));
-                $clen = function_exists('mb_strlen') ? mb_strlen($c, 'UTF-8') : strlen($c);
-                if ($clen > $maxChars) {
-                    $c = (function_exists('mb_substr') ? mb_substr($c, 0, $maxChars - 3, 'UTF-8') : substr($c, 0, $maxChars - 3)) . '...';
+                $spec = is_array($c) ? $c : ['text' => (string)$c];
+                $cellFill = array_key_exists('fill', $spec) ? $spec['fill'] : $fill;
+                $cellColor = $spec['color'] ?? $color;
+                $cellBold = $spec['bold'] ?? $bold;
+                $this->cur[] = ['r', $x, $yTop - $rowH, $w, $rowH, $cellFill, $border];
+                if (!empty($spec['runs'])) {
+                    // Multiple colored runs — drawn left-to-right, no truncation
+                    // (callers size the column to fit their content).
+                    $rx = $x + 3;
+                    foreach ($spec['runs'] as $run) {
+                        $rText = (string)$run[0];
+                        $this->cur[] = ['t', $size, $cellBold, $rx, $yTop - 12, $rText, $run[1] ?? $cellColor];
+                        $rx += $this->textWidth($rText, $size);
+                    }
+                } else {
+                    $c = (string)($spec['text'] ?? '');
+                    $maxChars = max(4, (int)(($w - 6) / ($size * 0.52)));
+                    $clen = function_exists('mb_strlen') ? mb_strlen($c, 'UTF-8') : strlen($c);
+                    if ($clen > $maxChars) {
+                        $c = (function_exists('mb_substr') ? mb_substr($c, 0, $maxChars - 3, 'UTF-8') : substr($c, 0, $maxChars - 3)) . '...';
+                    }
+                    $this->cur[] = ['t', $size, $cellBold, $x + 3, $yTop - 12, $c, $cellColor];
                 }
-                $this->cur[] = ['t', $size, $bold, $x + 3, $yTop - 12, $c];
                 $x += $w;
             }
             $this->y -= $rowH;
         };
-        $drawRow($headers, true, 0.9);
+        $drawRow($headers, $hBold, $hFill, $hColor);
         foreach ($rows as $r) {
-            $drawRow(array_values($r), false, null);
+            $drawRow(array_values($r), false, null, null);
         }
     }
 
@@ -71,6 +115,21 @@ class MiniPDF {
         return $lines;
     }
 
+    // Rough advance-width estimate for Helvetica — only used to center footer
+    // lines (approximation is fine; exact metrics would need font tables).
+    private function textWidth(string $text, float $size): float {
+        $w = 0.0;
+        for ($i = 0, $n = strlen($text); $i < $n; $i++) {
+            $o = ord($text[$i]);
+            if ($o === 32) $w += 0.28;
+            elseif ($o > 127) $w += 0.66;              // accented caps (Ñ etc.)
+            elseif ($text[$i] >= 'A' && $text[$i] <= 'Z') $w += 0.66;
+            elseif ($text[$i] >= '0' && $text[$i] <= '9') $w += 0.556;
+            else $w += 0.52;
+        }
+        return $w * $size;
+    }
+
     public static function esc(string $s): string {
         $s = @iconv('UTF-8', 'WINDOWS-1252//TRANSLIT//IGNORE', $s);
         if ($s === false) $s = '';
@@ -84,26 +143,83 @@ class MiniPDF {
         return $out;
     }
 
+    // Draw the topbar replica: background bar + left/right colored segments.
+    private function renderHeader(): string {
+        $hd = $this->headerSegs;
+        $h = $hd['height'];
+        $yBar = self::PH - $h;
+        $bg = $hd['bg'];
+        $s = sprintf('%.3f %.3f %.3f rg %.2f %.2f %.2f %.2f re f' . "\n",
+            $bg[0], $bg[1], $bg[2], 0, $yBar, self::PW, $h);
+        $drawSegs = function (array $segs, float $x) use ($yBar, $h) {
+            $out = '';
+            foreach ($segs as $seg) {
+                $size = (float)($seg['size'] ?? 9);
+                $base = $yBar + $h / 2 + $size * 0.36;
+                $c = $seg['color'] ?? [0, 0, 0];
+                $out .= sprintf('%.3f %.3f %.3f rg BT /%s %s Tf %.2f %.2f Td (',
+                        $c[0], $c[1], $c[2], !empty($seg['bold']) ? 'F2' : 'F1', $size, $x, $base)
+                    . self::esc((string)$seg['text']) . ") Tj ET\n";
+                $x += $this->textWidth((string)$seg['text'], $size);
+            }
+            return [$out, $x];
+        };
+        list($out, $endX) = $drawSegs($hd['left'], self::LEFT);
+        $s .= $out;
+        $rightW = 0.0;
+        foreach ($hd['right'] as $seg) $rightW += $this->textWidth((string)$seg['text'], (float)($seg['size'] ?? 9));
+        $rx = (self::PW - self::LEFT) - $rightW;   // right-aligned to the body margin
+        $minX = $endX + 12;
+        if ($rx < $minX) $rx = $minX;              // never overlap the brand
+        list($out2,) = $drawSegs($hd['right'], $rx);
+        return $s . $out2;
+    }
+
     public function render(): string {
         $this->pages[] = $this->cur;
         $contents = [];
         $totalPages = count($this->pages);
         foreach ($this->pages as $pi => $page) {
             $s = '';
+            if ($this->headerSegs !== null) $s .= $this->renderHeader();
             foreach ($page as $rec) {
                 if ($rec[0] === 'r') {
-                    list(, $x, $y, $w, $h, $fill) = $rec;
-                    if ($fill !== null) $s .= sprintf("%.2f %.2f %.2f rg %.2f %.2f %.2f %.2f re f\n", $fill, $fill, $fill, $x, $y, $w, $h);
-                    $s .= sprintf("0 0 0 rg %.2f %.2f %.2f %.2f re S\n", $x, $y, $w, $h);
+                    list(, $x, $y, $w, $h, $fill, $stroke) = $rec;
+                    if ($fill !== null) {
+                        $s .= (is_array($fill)
+                                ? sprintf('%.3f %.3f %.3f rg ', $fill[0], $fill[1], $fill[2])
+                                : sprintf('%.2f %.2f %.2f rg ', $fill, $fill, $fill))
+                            . sprintf('%.2f %.2f %.2f %.2f re f' . "\n", $x, $y, $w, $h);
+                    }
+                    $s .= (is_array($stroke)
+                            ? sprintf('%.3f %.3f %.3f rg ', $stroke[0], $stroke[1], $stroke[2])
+                            : '0 0 0 rg ')
+                        . sprintf('%.2f %.2f %.2f %.2f re S' . "\n", $x, $y, $w, $h);
                 } else {
                     list(, $size, $bold, $x, $y, $text) = $rec;
+                    $color = $rec[6] ?? null;
                     $f = $bold ? 'F2' : 'F1';
-                    $s .= 'BT /' . $f . ' ' . $size . ' Tf ' . $x . ' ' . $y . ' Td (' . self::esc($text) . ") Tj ET\n";
+                    $s .= ($color === null ? '0 0 0' : sprintf('%.3f %.3f %.3f', $color[0], $color[1], $color[2]))
+                        . ' rg BT /' . $f . ' ' . $size . ' Tf ' . $x . ' ' . $y . ' Td (' . self::esc($text) . ") Tj ET\n";
                 }
             }
             if ($this->footer !== '') {
-                $s .= 'BT /F1 8 Tf ' . self::LEFT . ' 30 Td (' . self::esc($this->footer) . ") Tj ET\n";
-                $s .= 'BT /F1 8 Tf 470 30 Td (Page ' . ($pi + 1) . ' of ' . $totalPages . ") Tj ET\n";
+                $fc = $this->footerColor;
+                $fcs = $fc === null ? '0 0 0' : sprintf('%.3f %.3f %.3f', $fc[0], $fc[1], $fc[2]);
+                $flines = explode("\n", $this->footer);
+                $fn = count($flines);
+                $fy = 30 + 11 * ($fn - 1); // last line sits at y=30, like before
+                foreach ($flines as $fi => $fline) {
+                    $fx = self::LEFT;
+                    if ($this->footerCenter) {
+                        $fx = (self::PW - $this->textWidth($fline, 8)) / 2;
+                        if ($fx < 4) $fx = 4;
+                    }
+                    $ff = ($fn > 1 && $fi === 0) ? 'F2' : 'F1';
+                    $s .= $fcs . ' rg BT /' . $ff . ' 8 Tf ' . sprintf('%.2f', $fx) . ' ' . $fy . ' Td (' . self::esc($fline) . ") Tj ET\n";
+                    $fy -= 11;
+                }
+                $s .= $fcs . ' rg BT /F1 8 Tf 470 30 Td (Page ' . ($pi + 1) . ' of ' . $totalPages . ") Tj ET\n";
             }
             $contents[] = $s;
         }
