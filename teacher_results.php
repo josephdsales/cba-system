@@ -1,6 +1,7 @@
 <?php
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/attempts.php';
 require_once __DIR__ . '/includes/badges.php';
 require_once __DIR__ . '/includes/schema.php';
 ensure_per_student_retake();
@@ -73,16 +74,11 @@ if ($sel) {
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'delete_attempt') {
     check_csrf();
     $attempt_id = (int)($_POST['attempt_id'] ?? 0);
-    $st = db()->prepare("SELECT a.* FROM attempts a JOIN exams e ON e.id=a.exam_id WHERE a.id=? AND e.teacher_id=?");
-    $st->execute([$attempt_id, $user['id']]);
-    $attempt = $st->fetch();
-    if ($attempt) {
-        db()->prepare('DELETE FROM answers WHERE attempt_id=?')->execute([$attempt_id]);
-        db()->prepare('DELETE FROM attempts WHERE id=?')->execute([$attempt_id]);
-        set_flash('Attempt deleted. Student can retake.');
-    } else {
-        set_flash('Attempt not found.');
-    }
+    // Shared helper: also restores the retake grant when a REMEDIAL result is
+    // deleted, so the student can retake the remedial (one sitting still
+    // applies — the grant comes back only when no other remedial remains).
+    [$ok, $msg] = delete_attempt_as_teacher($attempt_id, (int)$user['id']);
+    set_flash($msg);
     header('Location: teacher_results.php?exam_id=' . $sel); exit;
 }
 
@@ -597,7 +593,9 @@ foreach ($exams as $x) { if ((int)$x['id'] === $sel) { $selTitle = $x['title']; 
   <td><?= e($r['score']) ?>/<?= e($r['total']) ?></td><td><b><?= e($r['percentage']) ?>%</b><?= !empty($r['is_remedial']) ? ' ' . remedial_badge($origByStudent[(int)$r['student_id']] ?? null, $passing, 'teacher_review.php?attempt_id=' . (int)($origByStudent[(int)$r['student_id']]['id'] ?? 0)) : '' ?></td><td><?= e(date('m-d-Y H:i:s', strtotime($r['submitted_at']))) ?></td>
   <td><div class="btnrow" style="margin:0;gap:4px">
     <a class="btn small ghost" href="teacher_review.php?attempt_id=<?= $r['id'] ?>">Review</a>
-    <form method="post" action="teacher_results.php?exam_id=<?= $sel ?>" style="margin:0" onsubmit="return confirm('Delete this attempt? The student will be able to retake the exam.');">
+    <form method="post" action="teacher_results.php?exam_id=<?= $sel ?>" style="margin:0" onsubmit="return confirm('<?= e(!empty($r['is_remedial'])
+        ? 'Delete this REMEDIAL result? The student will be able to retake the remedial.'
+        : 'Delete this attempt? The student will be able to retake the exam.') ?>');">
       <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
       <input type="hidden" name="action" value="delete_attempt">
       <input type="hidden" name="attempt_id" value="<?= (int)$r['id'] ?>">

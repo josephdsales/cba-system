@@ -4,11 +4,27 @@
 // breakdown, or "PDF" to download a single-attempt report.
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/attempts.php';
 require_once __DIR__ . '/includes/badges.php';
 require_once __DIR__ . '/includes/schema.php';
 ensure_anti_cheat();
 if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
+ensure_per_student_retake();
 $user = require_role('teacher');
+
+// Delete an attempt (e.g. a REMEDIAL result) from the attempts table below.
+// The shared helper restores the retake grant for a deleted remedial, so the
+// student can retake it.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'delete_attempt') {
+    check_csrf();
+    $attempt_id = (int)($_POST['attempt_id'] ?? 0);
+    [$ok, $msg] = delete_attempt_as_teacher($attempt_id, (int)$user['id']);
+    set_flash($msg);
+    $back_q = trim($_POST['q'] ?? '');
+    $back_sid = (int)($_POST['student_id'] ?? 0);
+    header('Location: teacher_student_results.php?q=' . urlencode($back_q) . ($back_sid ? '&student_id=' . $back_sid : ''));
+    exit;
+}
 
 $q = trim($_GET['q'] ?? '');
 $students = [];
@@ -146,6 +162,16 @@ include __DIR__ . '/includes/header.php';
             <td style="padding:8px">
               <a class="btn small" href="teacher_review.php?attempt_id=<?= $a['id'] ?>&q=<?= urlencode($q) ?>&student_id=<?= $selStudent['id'] ?>">🔍 Review</a>
               <a class="btn small ghost" href="teacher_download.php?attempt_id=<?= $a['id'] ?>">📄 PDF</a>
+              <?php if (!empty($a['is_remedial'])): ?>
+              <form method="post" action="teacher_student_results.php" style="display:inline;margin:0" onsubmit="return confirm('Delete this REMEDIAL result? The student will be able to retake the remedial.');">
+                <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
+                <input type="hidden" name="action" value="delete_attempt">
+                <input type="hidden" name="attempt_id" value="<?= (int)$a['id'] ?>">
+                <input type="hidden" name="q" value="<?= e($q) ?>">
+                <input type="hidden" name="student_id" value="<?= (int)$selStudent['id'] ?>">
+                <button class="btn small danger" type="submit" title="Delete this remedial result so the student can retake the remedial">🗑 Delete remedial</button>
+              </form>
+              <?php endif; ?>
             </td>
           </tr>
           <?php endforeach; ?>
