@@ -9,7 +9,11 @@
 // Include AFTER includes/config.php (uses e()).
 // Pairs with ensure_question_images() in includes/schema.php.
 
-const QIMG_MAX_BYTES = 2097152; // 2 MB accepted at upload time
+// Storage target: images are compressed to fit this before they are stored.
+const QIMG_MAX_BYTES = 2097152; // 2 MB
+// Upload ceiling: files up to this size are accepted and auto-compressed
+// (QIMG_ACCEPT_BYTES is what PHP's upload_max_filesize must allow).
+const QIMG_ACCEPT_BYTES = 8388608; // 8 MB
 const QIMG_MAX_DIM = 1600;      // longest side kept after downscaling
 
 // Whitelisted image columns (also used as the SQL column whitelist).
@@ -29,15 +33,17 @@ function qimg_uri(?string $uri): ?string {
 
 // Validate + normalise one uploaded file.
 // Returns [dataUri|null, error|null]. Neither is set when no file was sent.
+// Big files are accepted (up to QIMG_ACCEPT_BYTES) and compressed down to
+// QIMG_MAX_BYTES instead of being rejected.
 function qimg_from_upload(array $file): array {
     $err = (int)($file['error'] ?? UPLOAD_ERR_NO_FILE);
     if ($err === UPLOAD_ERR_NO_FILE) return [null, null];
     if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
-        return [null, 'Image is larger than the server upload limit (2 MB).'];
+        return [null, 'Image is larger than the server upload limit (8 MB).'];
     }
     if ($err !== UPLOAD_ERR_OK) return [null, 'Image upload failed (error ' . $err . ').'];
-    if ((int)($file['size'] ?? 0) > QIMG_MAX_BYTES) {
-        return [null, 'Image is too large — the limit is 2 MB.'];
+    if ((int)($file['size'] ?? 0) > QIMG_ACCEPT_BYTES) {
+        return [null, 'Image is too large — the limit is 8 MB.'];
     }
     $tmp = (string)($file['tmp_name'] ?? '');
     if ($tmp === '' || !is_uploaded_file($tmp)) return [null, 'Image upload failed.'];
@@ -51,46 +57,115 @@ function qimg_from_upload(array $file): array {
 
     $bytes = @file_get_contents($tmp);
     if ($bytes === false || $bytes === '') return [null, 'The uploaded image could not be read.'];
-    $bytes = qimg_shrink($bytes, $mime);
+    [$bytes, $mime] = qimg_shrink($bytes, $mime);
+    if (strlen($bytes) > QIMG_MAX_BYTES) {
+        return [null, 'This image could not be compressed below 2 MB — please use a smaller image.'];
+    }
 
     return ['data:' . $mime . ';base64,' . base64_encode($bytes), null];
 }
 
-// Downscale oversized images so a question row never carries a huge payload.
+// Compress an image so a question row never carries a huge payload:
+// longest side is capped at QIMG_MAX_DIM and the bytes at QIMG_MAX_BYTES.
+// Returns [bytes, mime] — the mime may change when that is the only way to
+// get under the limit (an oversized PNG/GIF/WebP falls back to JPEG; an
+// oversized GIF also loses its animation, which GD cannot re-encode).
 // Best-effort: without GD (or on any failure) the original bytes are kept.
-function qimg_shrink(string $bytes, string $mime): string {
-    if ($mime === 'image/gif') return $bytes;                 // keep animations intact
-    if (!function_exists('imagecreatefromstring')) return $bytes;
+function qimg_shrink(string $bytes, string $mime): array {
+    if (!function_exists('imagecreatefromstring')) return [$bytes, $mime];
+    $info = @getimagesizefromstring($bytes);
+    if ($info === false) return [$bytes, $mime];
+    $w = (int)$info[0]; $h = (int)$info[1];
+    if ($w < 1 || $h < 1) return [$bytes, $mime];
+    // Already small enough in both dimensions and bytes: keep the original
+    // encoding untouched (also keeps animated GIFs animated).
+    if ($w <= QIMG_MAX_DIM && $h <= QIMG_MAX_DIM && strlen($bytes) <= QIMG_MAX_BYTES) {
+        return [$bytes, $mime];
+    }
+    // Animated GIFs are handed over as-is when they fit; a >2 MB GIF cannot be
+    // re-encoded by GD without dropping the animation, so it becomes a PNG.
+    if ($mime === 'image/gif' && strlen($bytes) <= QIMG_MAX_BYTES) return [$bytes, $mime];
+
     try {
         $src = @imagecreatefromstring($bytes);
-        if (!$src) return $bytes;
-        $w = imagesx($src); $h = imagesy($src);
-        if ($w <= QIMG_MAX_DIM && $h <= QIMG_MAX_DIM) { imagedestroy($src); return $bytes; }
-        $scale = min(QIMG_MAX_DIM / $w, QIMG_MAX_DIM / $h);
-        $nw = max(1, (int)round($w * $scale));
-        $nh = max(1, (int)round($h * $scale));
-        $out = imagecreatetruecolor($nw, $nh);
-        if ($mime === 'image/jpeg') {
-            imagefilledrectangle($out, 0, 0, $nw, $nh, imagecolorallocate($out, 255, 255, 255));
-        } else {
-            imagealphablending($out, false);
-            imagesavealpha($out, true);
-            imagefilledrectangle($out, 0, 0, $nw, $nh, imagecolorallocatealpha($out, 0, 0, 0, 127));
+        if (!$src) return [$bytes, $mime];
+
+        // Output formats to try, in order of preference: the original one first,
+        // then JPEG (with a white background) as the reliable size fallback.
+        // An oversized GIF cannot keep its animation (GD re-encodes a single
+        // frame anyway), so it is re-encoded as PNG/JPEG instead.
+        if ($mime === 'image/gif') $targets = ['image/png', 'image/jpeg'];
+        else $targets = array_merge([$mime], $mime === 'image/jpeg' ? [] : ['image/jpeg']);
+
+        // Scale ladder: fit inside QIMG_MAX_DIM, then keep shrinking while the
+        // result is still over the byte limit.
+        $fit = min(QIMG_MAX_DIM / $w, QIMG_MAX_DIM / $h, 1.0);
+        $scales = [];
+        for ($s = $fit; $s >= 0.15 && count($scales) < 6; $s *= 0.75) $scales[] = $s;
+
+        $best = null; $bestLen = PHP_INT_MAX; $bestMime = null;
+        foreach ($scales as $sc) {
+            $nw = max(1, (int)round($w * $sc));
+            $nh = max(1, (int)round($h * $sc));
+            foreach ($targets as $tgt) {
+                $out = qimg_render($src, $nw, $nh, $tgt, $w, $h);
+                if ($out === null) continue;
+                foreach (qimg_qualities($tgt) as $q) {
+                    $enc = qimg_encode($out, $tgt, $q);
+                    if ($enc === null || $enc === '') continue;
+                    $len = strlen($enc);
+                    if ($len < $bestLen) { $best = $enc; $bestLen = $len; $bestMime = $tgt; }
+                    if ($len <= QIMG_MAX_BYTES) {
+                        imagedestroy($out);
+                        imagedestroy($src);
+                        return [$enc, $tgt];
+                    }
+                }
+                imagedestroy($out);
+            }
         }
-        imagecopyresampled($out, $src, 0, 0, 0, 0, $nw, $nh, $w, $h);
         imagedestroy($src);
-        ob_start();
-        $ok = false;
-        if ($mime === 'image/jpeg') $ok = imagejpeg($out, null, 82);
-        elseif ($mime === 'image/png') $ok = imagepng($out, null, 6);
-        elseif ($mime === 'image/webp') $ok = function_exists('imagewebp') && imagewebp($out, null, 85);
-        $new = ob_get_clean();
-        imagedestroy($out);
-        if (!$ok || $new === '' || $new === null) return $bytes;
-        return strlen($new) < strlen($bytes) ? $new : $bytes;
+        // Could not reach the limit: keep the smallest result we managed to make
+        // (the caller rejects it if it is still over QIMG_MAX_BYTES).
+        if ($best !== null && $bestLen < strlen($bytes)) return [$best, $bestMime];
+        return [$bytes, $mime];
     } catch (Throwable $e) {
-        return $bytes;
+        return [$bytes, $mime];
     }
+}
+
+// Resample $src into a fresh image of $nw × $nh for the given output format.
+function qimg_render($src, int $nw, int $nh, string $tgt, int $w, int $h) {
+    $out = @imagecreatetruecolor($nw, $nh);
+    if (!$out) return null;
+    if ($tgt === 'image/jpeg') {
+        imagefilledrectangle($out, 0, 0, $nw, $nh, imagecolorallocate($out, 255, 255, 255));
+    } else {
+        imagealphablending($out, false);
+        imagesavealpha($out, true);
+        imagefilledrectangle($out, 0, 0, $nw, $nh, imagecolorallocatealpha($out, 0, 0, 0, 127));
+    }
+    imagecopyresampled($out, $src, 0, 0, 0, 0, $nw, $nh, $w, $h);
+    return $out;
+}
+
+// Quality/compression ladder per format, best-quality-first.
+function qimg_qualities(string $tgt): array {
+    if ($tgt === 'image/png')  return [6, 9];          // imagepng() compression level
+    if ($tgt === 'image/webp') return [85, 75, 65, 55, 45, 35];
+    return [85, 75, 65, 55, 45, 35, 25];              // imagejpeg() quality
+}
+
+// Encode a rendered image at one quality setting. Returns bytes or null.
+function qimg_encode($img, string $tgt, int $q): ?string {
+    ob_start();
+    $ok = false;
+    if ($tgt === 'image/jpeg')      $ok = imagejpeg($img, null, $q);
+    elseif ($tgt === 'image/png')   $ok = imagepng($img, null, $q);
+    elseif ($tgt === 'image/webp')  $ok = function_exists('imagewebp') && imagewebp($img, null, $q);
+    $out = ob_get_clean();
+    if (!$ok || $out === null || $out === '') return null;
+    return $out;
 }
 
 // <img> markup for a stored image, or '' when there is none.

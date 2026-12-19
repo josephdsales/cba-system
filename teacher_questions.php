@@ -24,10 +24,11 @@ if (isset($_GET['qedit'])) {
 }
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // PHP silently empties $_POST/$_FILES when the combined upload exceeds
-    // post_max_size (8 MB by default) — without this guard the teacher would
-    // only see "Session expired" and lose the whole form.
+    // post_max_size (48 MB here — see the uploads.ini in the Dockerfile) —
+    // without this guard the teacher would only see "Session expired" and
+    // lose the whole form.
     if (empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
-        set_flash('The upload was too large for the server limit. Try uploading fewer or smaller images at once.');
+        set_flash('The upload was too large for the server limit. Try uploading fewer or smaller images at once (each image may be up to 8 MB).');
         header("Location: teacher_questions.php?exam_id=$exam_id"); exit;
     }
     check_csrf();
@@ -154,7 +155,7 @@ include __DIR__ . '/includes/header.php';
     <input type="hidden" name="exam_id" value="<?= $exam_id ?>">
     <input type="hidden" name="qid" value="<?= (int)($edit['id'] ?? 0) ?>">
     <label>Question</label><textarea name="question_text" required><?= e($edit['question_text'] ?? '') ?></textarea>
-    <label>Question image <small class="hint">(optional — diagram, chart, photo; JPEG/PNG/GIF/WebP up to 2 MB)</small></label>
+    <label>Question image <small class="hint">(optional — diagram, chart, photo; JPEG/PNG/GIF/WebP up to 8 MB, automatically compressed to fit 2 MB)</small></label>
     <input type="file" name="img_question" accept="image/*">
     <?php if (!empty($edit['question_image'])): ?>
     <div class="img-current"><?= qimg_html($edit['question_image'], 'Question image') ?>

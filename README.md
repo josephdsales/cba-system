@@ -10,7 +10,7 @@ Mobile-friendly online exam system: **PHP + MySQL**. Upload to any web host, ope
   - Create exams (title, section, time limit, passing %, draft/published/closed)
   - **Import exam from Word (.docx)** — see format below
   - **Add / edit / delete own sections** (teacher-created sections are visible only to that teacher)
-  - **Images in questions & choices** — attach a picture to the question stem **and/or to each A–D option** (diagrams, charts, photos, screenshots). JPEG / PNG / GIF / WebP, up to 2 MB each. Students see them while taking the exam, in their review, and in the PDF downloads.
+  - **Images in questions & choices** — attach a picture to the question stem **and/or to each A–D option** (diagrams, charts, photos, screenshots). JPEG / PNG / GIF / WebP up to 8 MB each, automatically compressed to fit 2 MB. Students see them while taking the exam, in their review, and in the PDF downloads.
 - **Admin & sections**: admin sees all sections and can **assign a section to a specific teacher** (or leave it shared). Assigned sections are read-only for the teacher.
   - Add / edit / delete questions (MCQ, True/False, Identification, **Essay**)
   - View results per exam + question analysis + **grade essays** (pending list with counts)
@@ -84,10 +84,10 @@ The app runs on Render's **free web service**; the database is **Neon free Postg
 Teacher → Exams → Questions: under **Question image** and under each **Option A–D** use *Choose file* to attach a picture. Existing pictures show as a thumbnail with a **Remove image** checkbox. Everything else (text, points, correct answer) is unchanged, and a question without images behaves exactly as before.
 
 - **Where they are stored: inside the database** (base64, columns `question_image` / `option_a_image` … `option_d_image` on `questions`). Files on disk were deliberately avoided — Render's free plan wipes the filesystem on every redeploy, while the database survives. The columns are added automatically by `ensure_question_images()` the first time any question page loads; no manual migration is needed.
-- **Limits**: 2 MB per image, JPEG/PNG/GIF/WebP only (checked by real content, not by file name). Oversized images are downscaled to 1600 px on the longest side before storing, so rows stay small.
-- **PDF downloads** embed the images too (the `MiniPDF` writer in `includes/pdf.php` gained an `addImage()` / DCTDecode path). The Docker image now installs **GD**, which is used for downscaling on upload and for re-encoding PNG/WebP for the PDF; without GD the site still works and simply skips those conversions.
+- **Limits**: JPEG/PNG/GIF/WebP only (checked by real content, not by file name). Uploads up to 8 MB are accepted and **automatically compressed to fit 2 MB** before storing (downscaled to 1600 px on the longest side, then a quality ladder is applied — a PNG/GIF/WebP that still won't fit is re-encoded as JPEG). Only a file that cannot be squeezed under 2 MB is rejected. The server's PHP `upload_max_filesize` is raised to 8 MB in the Docker image so big photos reach the app in the first place.
+- **PDF downloads** embed the images too (the `MiniPDF` writer in `includes/pdf.php` gained an `addImage()` / DCTDecode path). The Docker image now installs **GD**, which is used for downscaling/compressing on upload and for re-encoding PNG/WebP for the PDF; without GD the site still works and simply skips those conversions (oversized uploads then can't be compressed and are reported).
 - **Word (.docx) import does not bring images across yet** — it reads the text of the document. Add pictures afterwards on the questions page.
-- If you attach several large images in one save, the combined upload must stay under PHP's `post_max_size` (8 MB); the page reports this clearly instead of failing silently.
+- If you attach several large images in one save, the combined upload must stay under PHP's `post_max_size` (48 MB); the page reports this clearly instead of failing silently.
 
 ## Word import format (.docx)
 
