@@ -4,7 +4,9 @@
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/includes/schema.php';
+require_once __DIR__ . '/includes/qimages.php';
 ensure_anti_cheat();
+ensure_question_images();
 $user = require_role('teacher');
 
 $attempt_id = (int)($_GET['attempt_id'] ?? 0);
@@ -65,15 +67,17 @@ include __DIR__ . '/includes/header.php';
   <h3><?= $i++ ?>. <?= ebr($q['question_text']) ?>
     <?= $ok ? '<span class="badge b-published">✓ Correct</span>' : '<span class="badge b-closed">✗ Incorrect</span>' ?>
     <small class="hint"><?= e($q['points_earned']) ?>/<?= e($q['points']) ?> pt(s)</small></h3>
+  <?= qimg_html($q['question_image'] ?? null, 'Question illustration') ?>
   <?php if ($q['qtype'] === 'mcq'): ?>
-    <?php foreach (['A' => $q['option_a'], 'B' => $q['option_b'], 'C' => $q['option_c'], 'D' => $q['option_d']] as $L => $opt): ?>
-      <?php if ($opt !== null && $opt !== ''): ?>
-        <div class="opt">
-          <b><?= $L ?>.</b> <?= ebr($opt) ?>
-          <?php if (strtoupper($q['correct_answer']) === $L): ?><span class="badge b-published">correct answer</span><?php endif; ?>
-          <?php if (strtoupper(substr($mine, 0, 1)) === $L): ?><small class="hint">— student's answer</small><?php endif; ?>
-        </div>
-      <?php endif; ?>
+    <?php foreach (['A' => 'a', 'B' => 'b', 'C' => 'c', 'D' => 'd'] as $L => $ok_):
+      $opt = $q['option_' . $ok_];
+      $oimg = $q['option_' . $ok_ . '_image'] ?? null;
+      if (($opt === null || $opt === '') && qimg_uri($oimg) === null) continue; ?>
+      <div class="opt">
+        <b><?= $L ?>.</b> <?= ebr($opt) ?><?= qimg_html($oimg, 'Option ' . $L, 'opt-img') ?>
+        <?php if (strtoupper($q['correct_answer']) === $L): ?><span class="badge b-published">correct answer</span><?php endif; ?>
+        <?php if (strtoupper(substr($mine, 0, 1)) === $L): ?><small class="hint">— student's answer</small><?php endif; ?>
+      </div>
     <?php endforeach; ?>
   <?php elseif ($q['qtype'] === 'arrangingsteps'):
     $steps = json_decode($q['steps_data'] ?? '[]', true);

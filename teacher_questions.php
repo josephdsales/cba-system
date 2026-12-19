@@ -2,6 +2,7 @@
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/includes/schema.php';
+require_once __DIR__ . '/includes/qimages.php';
 $user = require_role('teacher');
 
 $exam_id = (int)($_GET['exam_id'] ?? $_POST['exam_id'] ?? 0);
@@ -13,6 +14,8 @@ if (!$exam) { header('Location: teacher_exams.php'); exit; }
 // Ensure the questions table has steps_data + the 'arrangingsteps' qtype
 // (older deployments created the table before these existed).
 ensure_arrangingsteps();
+// Same story for the image columns (v10).
+ensure_question_images();
 
 $edit = null;
 if (isset($_GET['qedit'])) {
@@ -20,6 +23,13 @@ if (isset($_GET['qedit'])) {
     $st->execute([(int)$_GET['qedit'], $exam_id]); $edit = $st->fetch();
 }
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    // PHP silently empties $_POST/$_FILES when the combined upload exceeds
+    // post_max_size (8 MB by default) — without this guard the teacher would
+    // only see "Session expired" and lose the whole form.
+    if (empty($_POST) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+        set_flash('The upload was too large for the server limit. Try uploading fewer or smaller images at once.');
+        header("Location: teacher_questions.php?exam_id=$exam_id"); exit;
+    }
     check_csrf();
     $action = $_POST['action'] ?? '';
     if ($action === 'save') {
@@ -32,6 +42,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $steps_data = trim($_POST['steps_data'] ?? '');
         $correct_answer = trim($_POST['correct_answer'] ?? '');
         $points = max(1, (int)($_POST['points'] ?? 1));
+        // Images: only the columns collected here are written, so an untouched
+        // image is never overwritten. A null value means "clear this image".
+        $imgSet = []; $imgErrs = [];
+        foreach (['question' => 'question_image', 'a' => 'option_a_image', 'b' => 'option_b_image', 'c' => 'option_c_image', 'd' => 'option_d_image'] as $slot => $col) {
+            if (!empty($_POST['del_img_' . $slot])) { $imgSet[$col] = null; continue; }
+            if (!empty($_FILES['img_' . $slot]['name'])) {
+                [$uri, $imgErr] = qimg_from_upload($_FILES['img_' . $slot]);
+                if ($imgErr !== null) $imgErrs[] = $imgErr;
+                elseif ($uri !== null) $imgSet[$col] = $uri;
+            }
+        }
+        $imgNote = $imgErrs ? ' ⚠ ' . implode(' ', $imgErrs) : '';
         if ($text === '' || ($correct_answer === '' && $qtype !== 'essay' && $qtype !== 'arrangingsteps')) set_flash('Question text and correct answer are required (essays and arranging steps need no answer).');
         else {
             if ($qtype === 'mcq') $correct_answer = strtoupper(substr($correct_answer, 0, 1));
@@ -61,8 +83,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
             }
             if ($qid > 0) {
-                $st = db()->prepare('UPDATE questions SET question_text=?, qtype=?, option_a=?, option_b=?, option_c=?, option_d=?, steps_data=?, correct_answer=?, points=? WHERE id=? AND exam_id=?');
-                $st->execute([$text, $qtype, $oa ?: null, $ob ?: null, $oc ?: null, $od ?: null, $steps_data ?: null, $correct_answer, $points, $qid, $exam_id]);
+                $cols = 'question_text=?, qtype=?, option_a=?, option_b=?, option_c=?, option_d=?, steps_data=?, correct_answer=?, points=?';
+                $params = [$text, $qtype, $oa ?: null, $ob ?: null, $oc ?: null, $od ?: null, $steps_data ?: null, $correct_answer, $points];
+                foreach ($imgSet as $col => $val) { $cols .= ", $col=?"; $params[] = $val; }
+                $params[] = $qid; $params[] = $exam_id;
+                $st = db()->prepare("UPDATE questions SET $cols WHERE id=? AND exam_id=?");
+                $st->execute($params);
 
                 // Always re-score the exam's submitted attempts. This is
                 // idempotent — attempts whose stored marks already match are
@@ -70,13 +96,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // left stale by edits made before this feature existed (or by
                 // an answer that was already the stored value).
                 $regraded = regrade_exam_attempts($exam_id);
-                set_flash('Question updated.' . ($regraded ? " Scores recalculated for $regraded submitted attempt(s)." : ''));
+                set_flash('Question updated.' . ($regraded ? " Scores recalculated for $regraded submitted attempt(s)." : '') . $imgNote);
             } else {
                 $st = db()->prepare('SELECT COALESCE(MAX(sort_order),0)+1 n FROM questions WHERE exam_id=?');
                 $st->execute([$exam_id]); $n = $st->fetch()['n'];
-                $st = db()->prepare('INSERT INTO questions (exam_id, question_text, qtype, option_a, option_b, option_c, option_d, steps_data, correct_answer, points, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-                $st->execute([$exam_id, $text, $qtype, $oa ?: null, $ob ?: null, $oc ?: null, $od ?: null, $steps_data ?: null, $correct_answer, $points, $n]);
-                set_flash('Question added.');
+                $cols = 'exam_id, question_text, qtype, option_a, option_b, option_c, option_d, steps_data, correct_answer, points, sort_order';
+                $marks = '?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?';
+                $params = [$exam_id, $text, $qtype, $oa ?: null, $ob ?: null, $oc ?: null, $od ?: null, $steps_data ?: null, $correct_answer, $points, $n];
+                foreach ($imgSet as $col => $val) { $cols .= ", $col"; $marks .= ', ?'; $params[] = $val; }
+                $st = db()->prepare("INSERT INTO questions ($cols) VALUES ($marks)");
+                $st->execute($params);
+                set_flash('Question added.' . $imgNote);
             }
         }
         header("Location: teacher_questions.php?exam_id=$exam_id"); exit;
@@ -118,12 +148,18 @@ include __DIR__ . '/includes/header.php';
 </div>
 <div class="card">
   <h3 style="margin-top:0"><?= $edit ? 'Edit question #' . $edit['id'] : 'Add question' ?></h3>
-  <form method="post">
+  <form method="post" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
     <input type="hidden" name="action" value="save">
     <input type="hidden" name="exam_id" value="<?= $exam_id ?>">
     <input type="hidden" name="qid" value="<?= (int)($edit['id'] ?? 0) ?>">
     <label>Question</label><textarea name="question_text" required><?= e($edit['question_text'] ?? '') ?></textarea>
+    <label>Question image <small class="hint">(optional — diagram, chart, photo; JPEG/PNG/GIF/WebP up to 2 MB)</small></label>
+    <input type="file" name="img_question" accept="image/*">
+    <?php if (!empty($edit['question_image'])): ?>
+    <div class="img-current"><?= qimg_html($edit['question_image'], 'Question image') ?>
+      <label><input type="checkbox" name="del_img_question" value="1"> Remove image</label></div>
+    <?php endif; ?>
     <div class="grid two">
       <div><label>Type</label><select name="qtype" id="qtype">
         <?php foreach (['mcq'=>'Multiple choice (A–D)','truefalse'=>'True / False','identification'=>'Identification (typed answer)','essay'=>'Essay (manual grading)','arrangingsteps'=>'Arranging Steps'] as $k => $v): ?>
@@ -134,10 +170,17 @@ include __DIR__ . '/includes/header.php';
     </div>
     <div id="mcq-opts">
       <div class="grid two">
-        <div><label>Option A</label><input type="text" name="option_a" value="<?= e($edit['option_a'] ?? '') ?>"></div>
-        <div><label>Option B</label><input type="text" name="option_b" value="<?= e($edit['option_b'] ?? '') ?>"></div>
-        <div><label>Option C</label><input type="text" name="option_c" value="<?= e($edit['option_c'] ?? '') ?>"></div>
-        <div><label>Option D</label><input type="text" name="option_d" value="<?= e($edit['option_d'] ?? '') ?>"></div>
+        <?php foreach (['a', 'b', 'c', 'd'] as $ok_): ?>
+        <div>
+          <label>Option <?= strtoupper($ok_) ?></label>
+          <input type="text" name="option_<?= $ok_ ?>" value="<?= e($edit['option_' . $ok_] ?? '') ?>">
+          <input type="file" name="img_<?= $ok_ ?>" accept="image/*" title="Optional image for this choice">
+          <?php if (!empty($edit['option_' . $ok_ . '_image'])): ?>
+          <div class="img-current"><?= qimg_html($edit['option_' . $ok_ . '_image'], 'Option ' . strtoupper($ok_), 'opt-img') ?>
+            <label><input type="checkbox" name="del_img_<?= $ok_ ?>" value="1"> Remove image</label></div>
+          <?php endif; ?>
+        </div>
+        <?php endforeach; ?>
       </div>
     </div>
     <div id="correct_row">
@@ -155,10 +198,11 @@ include __DIR__ . '/includes/header.php';
 <?php     $i = 1; foreach ($questions as $q): ?>
 <div class="q">
   <h3><?= $i++ ?>. <?= ebr($q['question_text']) ?> <small class="hint">[<?= e($q['qtype']) ?> · <?= $q['points'] ?> pt(s)]</small></h3>
+  <?= qimg_html($q['question_image'] ?? null, 'Question image') ?>
   <?php if ($q['qtype'] === 'mcq'): ?>
     <div class="hint">
-      <?php foreach (['a', 'b', 'c', 'd'] as $ok_): $ov = $q['option_' . $ok_]; if ($ov === null || $ov === '') continue; ?>
-      <div><?= strtoupper($ok_) ?>. <?= ebr($ov) ?></div>
+      <?php foreach (['a', 'b', 'c', 'd'] as $ok_): $ov = $q['option_' . $ok_]; $oimg = $q['option_' . $ok_ . '_image'] ?? null; if (($ov === null || $ov === '') && qimg_uri($oimg) === null) continue; ?>
+      <div><?= strtoupper($ok_) ?>. <?= ebr($ov) ?><?= qimg_html($oimg, 'Option ' . strtoupper($ok_), 'opt-img') ?></div>
       <?php endforeach; ?>
       <div><b>Answer: <?= e($q['correct_answer']) ?></b></div>
     </div>

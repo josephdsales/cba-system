@@ -229,9 +229,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
                 $st = db()->prepare('SELECT * FROM questions WHERE exam_id=? ORDER BY sort_order, id');
                 $st->execute([$sel]); $src_questions = $st->fetchAll();
-                $ins = db()->prepare('INSERT INTO questions (exam_id, question_text, qtype, option_a, option_b, option_c, option_d, steps_data, correct_answer, points, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+                // Carry images along when the source rows have them (the
+                // columns only exist after ensure_question_images() has run).
+                $imgCols = array_values(array_intersect(
+                    ['question_image', 'option_a_image', 'option_b_image', 'option_c_image', 'option_d_image'],
+                    $src_questions ? array_keys($src_questions[0]) : []
+                ));
+                $ins = db()->prepare('INSERT INTO questions (exam_id, question_text, qtype, option_a, option_b, option_c, option_d, steps_data, correct_answer, points, sort_order'
+                    . ($imgCols ? ', ' . implode(', ', $imgCols) : '') . ') VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?'
+                    . str_repeat(', ?', count($imgCols)) . ')');
                 foreach ($src_questions as $q) {
-                    $ins->execute([$new_exam_id, $q['question_text'], $q['qtype'], $q['option_a'], $q['option_b'], $q['option_c'], $q['option_d'], $q['steps_data'] ?? null, $q['correct_answer'], $q['points'], $q['sort_order']]);
+                    $vals = [$new_exam_id, $q['question_text'], $q['qtype'], $q['option_a'], $q['option_b'], $q['option_c'], $q['option_d'], $q['steps_data'] ?? null, $q['correct_answer'], $q['points'], $q['sort_order']];
+                    foreach ($imgCols as $c) $vals[] = $q[$c] ?? null;
+                    $ins->execute($vals);
                 }
 
                 $assign_students($new_exam_id, $valid_students, $allow_retake ? 1 : 0);

@@ -2,8 +2,12 @@
 FROM php:8.2-apache
 
 # PHP extensions: Postgres + MySQL drivers, zip (for .docx import)
+# GD (question/choice images): downscale on upload + re-encode for the PDF
+# exports. libpng/libjpeg/libwebp are GD's image format dependencies.
 RUN apt-get update && apt-get install -y libzip-dev libpq-dev \
-    && docker-php-ext-install pdo pdo_mysql pdo_pgsql zip \
+    libpng-dev libjpeg62-turbo-dev libwebp-dev \
+    && docker-php-ext-configure gd --with-jpeg --with-webp \
+    && docker-php-ext-install pdo pdo_mysql pdo_pgsql zip gd \
     && rm -rf /var/lib/apt/lists/*
 
 # App lives at repo root (index.php beside this Dockerfile)

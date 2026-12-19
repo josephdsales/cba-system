@@ -4,6 +4,9 @@
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
 require __DIR__ . '/includes/pdf.php';
+require_once __DIR__ . '/includes/schema.php';
+require_once __DIR__ . '/includes/qimages.php';
+ensure_question_images();
 $user = require_role('student');
 
 $attempt_id = (int)($_GET['attempt_id'] ?? 0);
@@ -15,7 +18,9 @@ $attempt = $st->fetch();
 if (!$attempt) { http_response_code(404); exit('Review not available.'); }
 
 $st = db()->prepare("SELECT q.id, q.question_text, q.qtype, q.option_a, q.option_b,
-        q.option_c, q.option_d, q.points, an.student_answer, an.is_correct, an.points_earned
+        q.option_c, q.option_d, q.points,
+        q.question_image, q.option_a_image, q.option_b_image, q.option_c_image, q.option_d_image,
+        an.student_answer, an.is_correct, an.points_earned
     FROM questions q LEFT JOIN answers an ON an.question_id=q.id AND an.attempt_id=?
     WHERE q.exam_id=? ORDER BY q.sort_order, q.id");
 $st->execute([$attempt_id, $attempt['exam_id']]);
@@ -43,11 +48,17 @@ foreach ($items as $q) {
     $ok = !empty($q['is_correct']);
     $mine = $q['student_answer'] ?? '';
     $pdf->addLine($i . '. ' . $q['question_text'] . ' [' . ($ok ? 'Correct' : 'Wrong') . ']', 11, true, 2);
+    qimg_pdf_draw($pdf, $q['question_image'] ?? null, 420, 240);
     if ($q['qtype'] === 'mcq') {
-        foreach (['A' => $q['option_a'], 'B' => $q['option_b'], 'C' => $q['option_c'], 'D' => $q['option_d']] as $L => $opt) {
-            if ($opt === null || $opt === '') continue;
+        foreach (['A' => 'a', 'B' => 'b', 'C' => 'c', 'D' => 'd'] as $L => $ok_) {
+            $opt = $q['option_' . $ok_];
+            $oimg = $q['option_' . $ok_ . '_image'] ?? null;
+            $hasImg = qimg_uri($oimg) !== null;
+            if (($opt === null || $opt === '') && !$hasImg) continue;
             $mark = (strtoupper(substr($mine, 0, 1)) === $L) ? ' (your answer)' : '';
-            $pdf->addLine('    ' . $L . '. ' . $opt . $mark);
+            if ($opt !== null && $opt !== '') $pdf->addLine('    ' . $L . '. ' . $opt . $mark);
+            elseif ($mark !== '') $pdf->addLine('    ' . $L . $mark);
+            if ($hasImg) qimg_pdf_draw($pdf, $oimg, 260, 130, 74, 4);
         }
     } else {
         $pdf->addLine('    Your answer: ' . ($mine !== '' && $mine !== null ? $mine : '(blank)'));

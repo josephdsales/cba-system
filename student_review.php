@@ -6,6 +6,9 @@
 // own steps Correct/Incorrect in its submitted position, never printed.
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/schema.php';
+require_once __DIR__ . '/includes/qimages.php';
+ensure_question_images();
 $user = require_role('student');
 
 $attempt_id = (int)($_GET['attempt_id'] ?? 0);
@@ -18,6 +21,7 @@ if (!$attempt) { set_flash('Review not available.'); header('Location: student_s
 
 $st = db()->prepare("SELECT q.id, q.question_text, q.qtype, q.option_a, q.option_b,
         q.option_c, q.option_d, q.points, q.steps_data,
+        q.question_image, q.option_a_image, q.option_b_image, q.option_c_image, q.option_d_image,
         CASE WHEN q.qtype='arrangingsteps' THEN q.correct_answer END AS arrange_key,
         an.student_answer, an.is_correct, an.points_earned
     FROM questions q LEFT JOIN answers an ON an.question_id=q.id AND an.attempt_id=?
@@ -79,15 +83,17 @@ include __DIR__ . '/includes/header.php';
       <span class="hint">[arrangingsteps]</span>
     <?php endif; ?>
   </h3>
+  <?= qimg_html($q['question_image'] ?? null, 'Question illustration') ?>
   <?php if ($q['qtype'] === 'mcq'):
     $mine_letter = strtoupper(substr($mine, 0, 1)); ?>
-    <?php foreach (['A' => $q['option_a'], 'B' => $q['option_b'], 'C' => $q['option_c'], 'D' => $q['option_d']] as $L => $opt): ?>
-      <?php if ($opt !== null && $opt !== ''): ?>
+    <?php foreach (['A' => 'a', 'B' => 'b', 'C' => 'c', 'D' => 'd'] as $L => $ok_):
+      $opt = $q['option_' . $ok_];
+      $oimg = $q['option_' . $ok_ . '_image'] ?? null;
+      if (($opt === null || $opt === '') && qimg_uri($oimg) === null) continue; ?>
       <div class="opt"<?= $mine_letter === $L ? ' style="border-width:2px;font-weight:700;' . ($ok ? 'border-color:#16a34a;background:#f0fdf4' : 'border-color:#dc2626;background:#fef2f2') . '"' : '' ?>>
-        <b><?= $L ?>.</b> <?= ebr($opt) ?>
+        <b><?= $L ?>.</b> <?= ebr($opt) ?><?= qimg_html($oimg, 'Option ' . $L, 'opt-img') ?>
         <?php if ($mine_letter === $L): ?><small class="hint">— your answer <?= $ok ? '✔' : '✘' ?></small><?php endif; ?>
       </div>
-      <?php endif; ?>
     <?php endforeach; ?>
   <?php elseif ($q['qtype'] === 'arrangingsteps'):
     $steps = json_decode($q['steps_data'] ?? '[]', true);

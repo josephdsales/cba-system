@@ -10,6 +10,8 @@ class MiniPDF {
     private $footerCenter = false;
     private $footerColor = null;
     private $headerSegs = null;
+    private $images = [];   // JPEG payloads shared by all pages: [['bytes','w','h','channels'], ...]
+    private $imageIdx = []; // md5(payload) => 1-based index in $images (dedupe)
     const LEFT = 50; const TOP = 800; const BOTTOM = 50; const PW = 595; const PH = 842;
 
     // $text may contain "\n" for multiple lines (first line is drawn bold,
@@ -43,6 +45,28 @@ class MiniPDF {
 
     public function blank(int $n = 1): void {
         for ($i = 0; $i < $n; $i++) $this->addLine(' ');
+    }
+
+    // Draw a JPEG at the left margin (question / choice illustrations).
+    // $iw/$ih are the image's pixel size; it is scaled DOWN to fit
+    // $maxW x $maxH points and never upscaled, then breaks the page if it
+    // still does not fit — the same pagination rule addLine() uses.
+    // JPEG bytes come from qimg_pdf() in includes/qimages.php.
+    // $x offsets the left edge (option images sit under their label).
+    public function addImage(string $jpeg, int $iw, int $ih, float $maxW = 460.0, float $maxH = 260.0, int $gap = 6, int $channels = 3, ?float $x = null): void {
+        if ($jpeg === '' || $iw < 1 || $ih < 1) return;
+        $scale = min($maxW / $iw, $maxH / $ih, 1.0);
+        $w = $iw * $scale; $h = $ih * $scale;
+        if ($this->y - $h < self::BOTTOM) {
+            $this->pages[] = $this->cur; $this->cur = []; $this->y = self::TOP;
+        }
+        $hash = md5($jpeg);
+        if (!isset($this->imageIdx[$hash])) {
+            $this->images[] = ['bytes' => $jpeg, 'w' => $iw, 'h' => $ih, 'channels' => $channels === 1 ? 1 : 3];
+            $this->imageIdx[$hash] = count($this->images);
+        }
+        $this->cur[] = ['i', $x ?? self::LEFT, $this->y - $h, $w, $h, $this->imageIdx[$hash]];
+        $this->y -= $h + $gap;
     }
 
     // Bordered table. $widths must sum to <= 495. Header is drawn once (not
@@ -175,14 +199,37 @@ class MiniPDF {
         return $s . $out2;
     }
 
+    // Stream object for one embedded JPEG (DCTDecode = JPEG passed through
+    // unchanged). 1 component -> DeviceGray, otherwise DeviceRGB; CMYK JPEGs
+    // never get here (qimg_pdf() re-encodes or drops them).
+    private function imageObject(array $img): string {
+        $cs = ((int)$img['channels'] === 1) ? '/DeviceGray' : '/DeviceRGB';
+        return '<< /Type /XObject /Subtype /Image /Width ' . (int)$img['w']
+            . ' /Height ' . (int)$img['h']
+            . ' /ColorSpace ' . $cs . ' /BitsPerComponent 8 /Filter /DCTDecode'
+            . ' /Length ' . strlen($img['bytes']) . " >>\nstream\n"
+            . $img['bytes'] . "\nendstream";
+    }
+
     public function render(): string {
         $this->pages[] = $this->cur;
         $contents = [];
+        $pageXobjs = [];   // per-page /XObject resource entries (image refs)
         $totalPages = count($this->pages);
+        // Object layout: 1 catalog, 2 pages, then per page (page, contents),
+        // then the two fonts, then the image XObjects (see $imgBase below).
+        $fontBase = 3 + $totalPages * 2;
         foreach ($this->pages as $pi => $page) {
             $s = '';
             if ($this->headerSegs !== null) $s .= $this->renderHeader();
+            $xobjs = '';
             foreach ($page as $rec) {
+                if ($rec[0] === 'i') {
+                    list(, $ix, $iy, $iw, $ih, $idx) = $rec;
+                    $s .= sprintf('q %.2f 0 0 %.2f %.2f %.2f cm /Im%d Do Q' . "\n", $iw, $ih, $ix, $iy, $idx);
+                    $xobjs .= '/Im' . $idx . ' ' . ($fontBase + 1 + $idx) . ' 0 R ';
+                    continue;
+                }
                 if ($rec[0] === 'r') {
                     list(, $x, $y, $w, $h, $fill, $stroke) = $rec;
                     if ($fill !== null) {
@@ -221,6 +268,7 @@ class MiniPDF {
                 }
                 $s .= $fcs . ' rg BT /F1 8 Tf 470 30 Td (Page ' . ($pi + 1) . ' of ' . $totalPages . ") Tj ET\n";
             }
+            $pageXobjs[$pi] = $xobjs;
             $contents[] = $s;
         }
         $n = count($contents);
@@ -232,13 +280,24 @@ class MiniPDF {
         $fontBase = 3 + $n * 2;
         for ($i = 0; $i < $n; $i++) {
             $pnum = 3 + $i * 2; $cnum = $pnum + 1;
-            $objs[$pnum] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ' . $fontBase . ' 0 R /F2 ' . ($fontBase + 1) . ' 0 R >> >> /Contents ' . $cnum . ' 0 R >>';
+            $pxo = $pageXobjs[$i] ?? '';
+            $objs[$pnum] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ' . $fontBase . ' 0 R /F2 ' . ($fontBase + 1) . ' 0 R >>'
+                . ($pxo !== '' ? ' /XObject << ' . $pxo . '>>' : '')
+                . ' >> /Contents ' . $cnum . ' 0 R >>';
             $objs[$cnum] = "<< /Length " . strlen($contents[$i]) . " >>\nstream\n" . $contents[$i] . 'endstream';
         }
         $objs[$fontBase] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
         $objs[$fontBase + 1] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>';
+        $max = $fontBase + 1;
+        // Image XObjects come right after the fonts, numbered 1-based to match
+        // the /Im<n> names referenced from each page's /XObject resources.
+        $imgBase = $fontBase + 2;
+        foreach ($this->images as $i => $img) {
+            $objs[$imgBase + $i] = $this->imageObject($img);
+            $max = $imgBase + $i;
+        }
         $pdf = "%PDF-1.4\n";
-        $off = []; $max = $fontBase + 1;
+        $off = [];
         for ($i = 1; $i <= $max; $i++) { $off[$i] = strlen($pdf); $pdf .= $i . " 0 obj\n" . $objs[$i] . "\nendobj\n"; }
         $xref = strlen($pdf);
         $pdf .= 'xref' . "\n" . '0 ' . ($max + 1) . "\n" . "0000000000 65535 f \n";

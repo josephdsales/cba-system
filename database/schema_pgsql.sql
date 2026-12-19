@@ -70,6 +70,11 @@ CREATE TABLE IF NOT EXISTS questions (
   option_c VARCHAR(500) NULL,
   option_d VARCHAR(500) NULL,
   steps_data TEXT NULL,
+  question_image TEXT NULL,
+  option_a_image TEXT NULL,
+  option_b_image TEXT NULL,
+  option_c_image TEXT NULL,
+  option_d_image TEXT NULL,
   correct_answer TEXT NOT NULL,
   points INT NOT NULL DEFAULT 1,
   sort_order INT NOT NULL DEFAULT 0

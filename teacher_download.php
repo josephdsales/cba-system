@@ -3,6 +3,9 @@
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
 require __DIR__ . '/includes/pdf.php';
+require_once __DIR__ . '/includes/schema.php';
+require_once __DIR__ . '/includes/qimages.php';
+ensure_question_images();
 $user = require_role('teacher');
 
 $attempt_id = (int)($_GET['attempt_id'] ?? 0);
@@ -41,13 +44,19 @@ $pdf->blank();
         $ok = !empty($q['is_correct']);
         $mine = $q['student_answer'] ?? '';
         $pdf->addLine($i . '. ' . $q['question_text'] . ' [' . ($ok ? 'Correct' : 'Wrong') . ']', 11, true, 2);
+        qimg_pdf_draw($pdf, $q['question_image'] ?? null, 420, 240);
         if ($q['qtype'] === 'mcq') {
-            foreach (['A' => $q['option_a'], 'B' => $q['option_b'], 'C' => $q['option_c'], 'D' => $q['option_d']] as $L => $opt) {
-                if ($opt === null || $opt === '') continue;
+            foreach (['A' => 'a', 'B' => 'b', 'C' => 'c', 'D' => 'd'] as $L => $ok_) {
+                $opt = $q['option_' . $ok_];
+                $oimg = $q['option_' . $ok_ . '_image'] ?? null;
+                $hasImg = qimg_uri($oimg) !== null;
+                if (($opt === null || $opt === '') && !$hasImg) continue;
                 $tags = '';
                 if (strtoupper($q['correct_answer']) === $L) $tags .= ' [correct answer]';
                 if (strtoupper(substr($mine, 0, 1)) === $L) $tags .= " (student's answer)";
-                $pdf->addLine('    ' . $L . '. ' . $opt . $tags);
+                if ($opt !== null && $opt !== '') $pdf->addLine('    ' . $L . '. ' . $opt . $tags);
+                elseif ($tags !== '') $pdf->addLine('    ' . $L . $tags);
+                if ($hasImg) qimg_pdf_draw($pdf, $oimg, 260, 130, 74, 4);
             }
         } elseif ($q['qtype'] === 'arrangingsteps') {
             $correct_order = json_decode($q['correct_answer'] ?? '[]', true);

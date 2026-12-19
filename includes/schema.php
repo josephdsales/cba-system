@@ -81,6 +81,14 @@ function ensure_schema(PDO $db): void {
     // v5g upgrade: add composite index on attempts(exam_id, student_id)
     try { $db->exec('CREATE INDEX idx_attempts_exam_student ON attempts(exam_id, student_id)'); } catch (Throwable $e) { /* exists */ }
     try { $db->exec('ALTER TABLE questions ADD COLUMN steps_data TEXT'); } catch (Throwable $e) { /* exists */ }
+    // v10 upgrade (idempotent): images for the question stem and each choice.
+    // Stored as base64 data URIs (Render's filesystem is ephemeral — see
+    // includes/qimages.php). MEDIUMTEXT on MySQL (TEXT caps at 64 KB),
+    // TEXT on Postgres (unbounded).
+    $imgColType = $driver === 'pgsql' ? 'TEXT' : 'MEDIUMTEXT';
+    foreach (['question_image', 'option_a_image', 'option_b_image', 'option_c_image', 'option_d_image'] as $col) {
+        try { $db->exec("ALTER TABLE questions ADD COLUMN $col $imgColType"); } catch (Throwable $e) { /* exists */ }
+    }
     if ($driver === 'pgsql') {
         try { $db->exec('ALTER TABLE questions DROP CONSTRAINT IF EXISTS questions_qtype_check'); } catch (Throwable $e) {}
         try { $db->exec("ALTER TABLE questions ADD CONSTRAINT questions_qtype_check CHECK (qtype IN ('mcq','truefalse','identification','essay','arrangingsteps'))"); } catch (Throwable $e) {}
@@ -158,6 +166,23 @@ function ensure_arrangingsteps(): void {
             try { $db->exec("ALTER TABLE questions ADD CONSTRAINT questions_qtype_check CHECK (qtype IN ('mcq','truefalse','identification','essay','arrangingsteps'))"); } catch (Throwable $e) { /* already correct */ }
         } else {
             try { $db->exec("ALTER TABLE questions MODIFY qtype ENUM('mcq','truefalse','identification','essay','arrangingsteps') NOT NULL DEFAULT 'mcq'"); } catch (Throwable $e) { /* already correct */ }
+        }
+    } catch (Throwable $e) { /* DB unavailable - the calling page will surface it */ }
+}
+
+// Lightweight runtime migration for question/choice images (v10).
+// install.php / db_migrate.php are not re-run on live deployments, so the
+// image columns are added on first use by any page that reads or writes them.
+// Safe to call on every request: static guard + exception-tolerant.
+function ensure_question_images(): void {
+    static $done = false;
+    if ($done) return;
+    $done = true;
+    try {
+        $db = db();
+        $type = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql' ? 'TEXT' : 'MEDIUMTEXT';
+        foreach (['question_image', 'option_a_image', 'option_b_image', 'option_c_image', 'option_d_image'] as $col) {
+            try { $db->exec("ALTER TABLE questions ADD COLUMN $col $type"); } catch (Throwable $e) { /* exists */ }
         }
     } catch (Throwable $e) { /* DB unavailable - the calling page will surface it */ }
 }

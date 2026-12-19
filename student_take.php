@@ -2,7 +2,9 @@
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/includes/schema.php';
+require_once __DIR__ . '/includes/qimages.php';
 ensure_anti_cheat();
+ensure_question_images();
 if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
 $flag_ok = function_exists('has_remedial_flag') && has_remedial_flag();
 require_once __DIR__ . '/includes/settings.php';
@@ -213,11 +215,13 @@ include __DIR__ . '/includes/header.php';
     <?php $i = 1; foreach ($questions as $q): ?>
   <div class="q">
     <h3><?= $i++ ?>. <?= ebr($q['question_text']) ?> <small class="hint">(<?= $q['points'] ?> pt)</small></h3>
+    <?= qimg_html($q['question_image'] ?? null, 'Question illustration') ?>
     <?php if ($q['qtype'] === 'mcq'): ?>
-      <?php foreach (['A' => $q['option_a'], 'B' => $q['option_b'], 'C' => $q['option_c'], 'D' => $q['option_d']] as $L => $opt): ?>
-        <?php if ($opt !== null && $opt !== ''): ?>
-        <label class="opt"><input type="radio" name="q_<?= $q['id'] ?>" value="<?= $L ?>" required> <b><?= $L ?>.</b> <?= ebr($opt) ?></label>
-        <?php endif; ?>
+      <?php foreach (['A' => 'a', 'B' => 'b', 'C' => 'c', 'D' => 'd'] as $L => $ok_):
+        $opt = $q['option_' . $ok_];
+        $oimg = $q['option_' . $ok_ . '_image'] ?? null;
+        if (($opt === null || $opt === '') && qimg_uri($oimg) === null) continue; ?>
+        <label class="opt"><input type="radio" name="q_<?= $q['id'] ?>" value="<?= $L ?>" required> <b><?= $L ?>.</b> <?= ebr($opt) ?><?= qimg_html($oimg, 'Option ' . $L, 'opt-img') ?></label>
       <?php endforeach; ?>
     <?php elseif ($q['qtype'] === 'truefalse'): ?>
       <label class="opt"><input type="radio" name="q_<?= $q['id'] ?>" value="True" required> True</label>

@@ -44,6 +44,16 @@ th { color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-sp
 .q h3 { margin: 0 0 8px; font-size: 1rem; }
 .opt { display: block; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; cursor: pointer; }
 .opt input { margin-right: 8px; }
+
+/* Question / choice images (stored as base64 data URIs — see includes/qimages.php) */
+.q-img { display: block; max-width: 100%; max-height: 340px; width: auto; height: auto;
+  border: 1px solid var(--line); border-radius: 8px; margin: 8px 0 4px; background: #fff; }
+.opt-img { display: inline-block; max-width: 100%; max-height: 170px; width: auto; height: auto;
+  border: 1px solid var(--line); border-radius: 6px; margin: 6px 0 2px; background: #fff; vertical-align: top; }
+input[type=file] { width: 100%; font-size: .88rem; padding: 7px 8px; }
+.img-current { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.img-current img { max-height: 72px; max-width: 160px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.img-current label { margin: 0; font-weight: 500; color: var(--muted); font-size: .84rem; }
 .timer { position: sticky; top: 58px; background: #14532d; color: #fff; display: inline-block; padding: 8px 14px; border-radius: 999px; font-weight: 800; margin: 8px 0; }
 .hint { color: var(--muted); font-size: .87rem; }
 code.inline { background: #e7f6ec; padding: 1px 6px; border-radius: 6px; }

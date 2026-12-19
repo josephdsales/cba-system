@@ -4,6 +4,8 @@
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/includes/schema.php';
+require_once __DIR__ . '/includes/qimages.php';
+ensure_question_images();
 if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
 $flag_ok = function_exists('has_remedial_flag') && has_remedial_flag();
 $user = require_role('teacher');
@@ -58,7 +60,7 @@ if (isset($_GET['attempt_id'])) {
     $st->execute([(int)$_GET['attempt_id'], $user['id']]);
     $grade = $st->fetch();
     if ($grade) {
-        $st = db()->prepare("SELECT q.question_text, q.points, an.id AS aid, an.student_answer, an.points_earned
+        $st = db()->prepare("SELECT q.question_text, q.points, q.question_image, an.id AS aid, an.student_answer, an.points_earned
             FROM questions q LEFT JOIN answers an ON an.question_id=q.id AND an.attempt_id=?
             WHERE q.exam_id=? AND q.qtype='essay' ORDER BY q.sort_order, q.id");
         $st->execute([$grade['id'], $grade['exam_id']]);
@@ -79,6 +81,7 @@ include __DIR__ . '/includes/header.php';
     <?php $i = 1; foreach ($essays as $es): ?>
     <div class="q">
       <h3><?= $i++ ?>. <?= ebr($es['question_text']) ?> <small class="hint">(max <?= $es['points'] ?> pts)</small></h3>
+      <?= qimg_html($es['question_image'] ?? null, 'Question illustration') ?>
       <p style="white-space:pre-wrap;background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:10px"><?= e($es['student_answer'] ?? '(blank)') ?></p>
       <label>Points (0–<?= $es['points'] ?>)</label>
       <input type="number" name="pts_<?= $es['aid'] ?>" min="0" max="<?= $es['points'] ?>" value="<?= e($es['points_earned'] ?? 0) ?>" required>
