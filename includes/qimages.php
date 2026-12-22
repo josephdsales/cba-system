@@ -15,6 +15,8 @@ const QIMG_MAX_BYTES = 2097152; // 2 MB
 // (QIMG_ACCEPT_BYTES is what PHP's upload_max_filesize must allow).
 const QIMG_ACCEPT_BYTES = 8388608; // 8 MB
 const QIMG_MAX_DIM = 1600;      // longest side kept after downscaling
+// .docx import: at most this many pictures are pulled out of one Word file.
+const QIMG_IMPORT_MAX = 30;
 
 // Whitelisted image columns (also used as the SQL column whitelist).
 function qimg_columns(): array {
@@ -48,20 +50,26 @@ function qimg_from_upload(array $file): array {
     $tmp = (string)($file['tmp_name'] ?? '');
     if ($tmp === '' || !is_uploaded_file($tmp)) return [null, 'Image upload failed.'];
 
-    $info = @getimagesize($tmp);
+    $bytes = @file_get_contents($tmp);
+    if ($bytes === false || $bytes === '') return [null, 'The uploaded image could not be read.'];
+    return qimg_normalise($bytes);
+}
+
+// Validate + compress raw image bytes that did NOT come from an upload form
+// (the .docx importer pulls pictures straight out of the zip).
+// Returns [dataUri|null, error|null].
+function qimg_normalise(string $bytes): array {
+    if ($bytes === '') return [null, 'The image could not be read.'];
+    $info = @getimagesizefromstring($bytes);
     if ($info === false || empty($info['mime'])) return [null, 'That file is not a valid image.'];
     $mime = (string)$info['mime'];
     if (!in_array($mime, ['image/jpeg', 'image/png', 'image/gif', 'image/webp'], true)) {
         return [null, 'Only JPEG, PNG, GIF or WebP images are allowed.'];
     }
-
-    $bytes = @file_get_contents($tmp);
-    if ($bytes === false || $bytes === '') return [null, 'The uploaded image could not be read.'];
     [$bytes, $mime] = qimg_shrink($bytes, $mime);
     if (strlen($bytes) > QIMG_MAX_BYTES) {
         return [null, 'This image could not be compressed below 2 MB — please use a smaller image.'];
     }
-
     return ['data:' . $mime . ';base64,' . base64_encode($bytes), null];
 }
 

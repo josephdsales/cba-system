@@ -187,6 +187,29 @@ function ensure_question_images(): void {
     } catch (Throwable $e) { /* DB unavailable - the calling page will surface it */ }
 }
 
+// v11 upgrade (idempotent): staging table for the pictures found inside an
+// imported .docx. One row per picture, keyed by preview batch + teacher, so the
+// hidden preview payload only has to carry short tokens (img1, img2, ...) and
+// never the image bytes themselves. Rows are cleared when the batch is imported
+// or when the same teacher parses another file.
+function ensure_exam_import_images(): void {
+    static $done = false;
+    if ($done) return;
+    $done = true;
+    try {
+        $db = db();
+        $type = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql' ? 'TEXT' : 'MEDIUMTEXT';
+        $db->exec("CREATE TABLE IF NOT EXISTS exam_import_images (
+            batch_id VARCHAR(64) NOT NULL,
+            user_id INT NOT NULL,
+            token VARCHAR(40) NOT NULL,
+            data_uri $type NOT NULL,
+            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (batch_id, token)
+        )");
+    } catch (Throwable $e) { /* DB unavailable - the calling page will surface it */ }
+}
+
 // v8 upgrade: anti-cheat tab-switch tracking columns on attempts.
 // Called from student_take.php (writes) and teacher_review.php (reads).
 // SMALLINT instead of TINYINT so it works on Postgres too.

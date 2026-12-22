@@ -86,7 +86,7 @@ Teacher → Exams → Questions: under **Question image** and under each **Optio
 - **Where they are stored: inside the database** (base64, columns `question_image` / `option_a_image` … `option_d_image` on `questions`). Files on disk were deliberately avoided — Render's free plan wipes the filesystem on every redeploy, while the database survives. The columns are added automatically by `ensure_question_images()` the first time any question page loads; no manual migration is needed.
 - **Limits**: JPEG/PNG/GIF/WebP only (checked by real content, not by file name). Uploads up to 8 MB are accepted and **automatically compressed to fit 2 MB** before storing (downscaled to 1600 px on the longest side, then a quality ladder is applied — a PNG/GIF/WebP that still won't fit is re-encoded as JPEG). Only a file that cannot be squeezed under 2 MB is rejected. The server's PHP `upload_max_filesize` is raised to 8 MB in the Docker image so big photos reach the app in the first place.
 - **PDF downloads** embed the images too (the `MiniPDF` writer in `includes/pdf.php` gained an `addImage()` / DCTDecode path). The Docker image now installs **GD**, which is used for downscaling/compressing on upload and for re-encoding PNG/WebP for the PDF; without GD the site still works and simply skips those conversions (oversized uploads then can't be compressed and are reported).
-- **Word (.docx) import does not bring images across yet** — it reads the text of the document. Add pictures afterwards on the questions page.
+- **Word (.docx) import brings pictures across** — every image found in the document is attached to the question stem (or to the `A.`–`D.` choice) it sits next to, compressed with the same 2 MB ladder as manual uploads, and stored in the database the same way. One file may carry **at most 30 pictures**; anything beyond that — or a picture that cannot be read — is left out and the preview states exactly how many were skipped before you confirm the import.
 - If you attach several large images in one save, the combined upload must stay under PHP's `post_max_size` (48 MB); the page reports this clearly instead of failing silently.
 
 ## Word import format (.docx)
@@ -118,6 +118,8 @@ Step 3. Plug in the power cord
 ```
 
 All four question types are supported: **Multiple Choice** (options `A.`–`D.` + `Answer: B`), **True/False** (`Answer: True`/`False`), **Identification** (`Answer:` + exact text), and **Arranging Steps** (`Type: Arranging Steps` + `Step N. ...` lines listed **in the correct order**; plain numbered lines like `1. ...` also work). The system shuffles the steps for students. A ready example is in `sample_exam.txt` (copy into Word and save as .docx to test).
+
+**Pictures inside the .docx are imported too** (up to 30 per file): an image placed under the question stem becomes the question's image, and an image on an option's line becomes that option's image. The preview shows every picture exactly as students will see it, so you can check the pairing before anything is saved.
 
 ## Files
 

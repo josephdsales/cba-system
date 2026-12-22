@@ -2,6 +2,7 @@
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/includes/schema.php';
+require_once __DIR__ . '/includes/qimages.php';
 $user = require_role('teacher');
 
 $exam_id = (int)($_GET['exam_id'] ?? 0);
@@ -13,22 +14,87 @@ if (!$exam) { header('Location: teacher_exams.php'); exit; }
 // Ensure the questions table has steps_data + the 'arrangingsteps' qtype
 // (older deployments created the table before these existed).
 ensure_arrangingsteps();
+// Image columns on questions + the staging table for .docx pictures.
+ensure_question_images();
+ensure_exam_import_images();
 
 // ---------- helpers ----------
-function docx_to_text(string $path): string {
+// Read a .docx: its plain text plus every embedded picture.
+// Each <w:drawing>/<w:pict> block is swapped for a [[IMG:token]] marker before
+// tag-stripping (markers are plain text, so they survive strip_tags) and the
+// picture bytes come back under the same token. The parsers then attach a
+// marker to whichever question or option it sits in.
+function docx_read(string $path): array {
     $zip = new ZipArchive();
     if ($zip->open($path) !== true) throw new RuntimeException('Cannot open .docx file.');
-    $xml = $zip->getFromName('word/document.xml');
-    $zip->close();
-    if (!$xml) throw new RuntimeException('Invalid .docx: word/document.xml missing.');
-    // paragraphs AND table cells/rows -> newlines; soft line-breaks -> newlines too
-    $xml = preg_replace('/<\/(w:p|w:tc|w:tr)[^>]*>/i', "\n", $xml);
-    $xml = preg_replace('/<w:br[^>]*\/>/i', "\n", $xml);
-    $xml = preg_replace('/<w:tab[^>]*\/>/i', ' ', $xml);
-    $text = strip_tags($xml);
-    // collapse 3+ newlines (keeps blank-line separators intact)
-    $text = preg_replace("/\n{3,}/", "\n\n", $text);
-    return html_entity_decode($text, ENT_QUOTES | ENT_XML1, 'UTF-8');
+    try {
+        $xml = $zip->getFromName('word/document.xml');
+        if (!$xml) throw new RuntimeException('Invalid .docx: word/document.xml missing.');
+
+        // rId -> zip path, from word/_rels/document.xml.rels.
+        // Attribute order inside <Relationship> varies between producers,
+        // so Id and Target are matched independently.
+        $relMap = [];
+        $rels = $zip->getFromName('word/_rels/document.xml.rels');
+        if ($rels && preg_match_all('#<Relationship\b[^>]*>#i', $rels, $relTags)) {
+            foreach ($relTags[0] as $tag) {
+                if (!preg_match('#\bId="([^"]+)"#', $tag, $idm)) continue;
+                if (!preg_match('#\bTarget="([^"]+)"#', $tag, $tm)) continue;
+                $relMap[$idm[1]] = docx_zip_path('word', $tm[1]);
+            }
+        }
+
+        $images = []; // token => raw bytes
+        $seen = [];   // md5(bytes) => token (a picture used twice costs one slot)
+        $n = 0;
+        $grab = function (array $m) use (&$images, &$seen, &$n, $relMap, $zip): string {
+            $block = $m[0];
+            if (!preg_match('#r:(?:embed|id)="([^"]+)"#i', $block, $rm)) return '';
+            $target = $relMap[$rm[1]] ?? '';
+            // only real media: charts/OLE/SmartArt also use r:embed but are not pictures
+            if ($target === '' || !preg_match('#^word/media/#', $target)) return '';
+            $bytes = $zip->getFromName($target);
+            if ($bytes === false || $bytes === '') return '';
+            $hash = md5($bytes);
+            if (!isset($seen[$hash])) {
+                $n++;
+                $seen[$hash] = 'img' . $n;
+                $images['img' . $n] = $bytes;
+            }
+            return '[[IMG:' . $seen[$hash] . ']]';
+        };
+        // mc:AlternateContent wraps a DrawingML choice AND a VML fallback of the
+        // SAME picture - replace the whole block first so it counts only once.
+        $xml = preg_replace_callback('#<mc:AlternateContent\b.*?</mc:AlternateContent>#is', $grab, $xml);
+        $xml = preg_replace_callback('#<w:drawing\b.*?</w:drawing>#is', $grab, $xml);
+        $xml = preg_replace_callback('#<w:pict\b.*?</w:pict>#is', $grab, $xml);
+
+        // paragraphs AND table cells/rows -> newlines; soft line-breaks -> newlines too
+        $xml = preg_replace('/<\/(w:p|w:tc|w:tr)[^>]*>/i', "\n", $xml);
+        $xml = preg_replace('/<w:br[^>]*\/>/i', "\n", $xml);
+        $xml = preg_replace('/<w:tab[^>]*\/>/i', ' ', $xml);
+        $text = strip_tags($xml);
+        // collapse 3+ newlines (keeps blank-line separators intact)
+        $text = preg_replace("/\n{3,}/", "\n\n", $text);
+        return ['text' => html_entity_decode($text, ENT_QUOTES | ENT_XML1, 'UTF-8'), 'images' => $images];
+    } finally {
+        $zip->close();
+    }
+}
+
+// Resolve a relationship Target (relative to the folder of the part that owns
+// the .rels file) into a plain zip path: 'word' + 'media/a.png' -> word/media/a.png.
+function docx_zip_path(string $base, string $target): string {
+    $parts = [];
+    $segments = ($target !== '' && $target[0] === '/')
+        ? explode('/', ltrim($target, '/'))
+        : explode('/', $base . '/' . $target);
+    foreach ($segments as $seg) {
+        if ($seg === '' || $seg === '.') continue;
+        if ($seg === '..') { array_pop($parts); continue; }
+        $parts[] = $seg;
+    }
+    return implode('/', $parts);
 }
 
 // Parse plain-text / docx exam format into questions.
@@ -77,6 +143,10 @@ function parse_exam_text(string $text): array {
         } else {
             $q['answer'] = $q['answer'] !== '' ? $q['answer'] : '?';
         }
+        $q = exam_attach_images($q);
+        // Nothing left to show (e.g. an orphan marker with no stem text) —
+        // drop it here so the preview count matches what actually imports.
+        if (($q['text'] ?? '') === '') continue;
         $finalOut[] = $q;
     }
     return $finalOut;
@@ -122,6 +192,33 @@ function exam_answer_of(string $ln): ?string {
 
 function exam_strip_qnum(string $ln): string {
     return trim(preg_replace('/^\s*(Q\s*\d*|Question\s*\d+|\d+)\s*[.):\-]\s*/i', '', $ln));
+}
+
+// ---------- picture markers (written by docx_read()) ----------
+
+// Pull every [[IMG:token]] out of one string into $slot (first one wins, the
+// rest are dropped) and return the marker-free text.
+function exam_img_take(string $s, ?string &$slot): string {
+    if (preg_match_all('/\[\[IMG:([A-Za-z0-9_]+)\]\]/', $s, $m)) {
+        if ($slot === null) $slot = $m[1][0];
+        $s = str_replace($m[0], '', $s);
+    }
+    return $s;
+}
+
+// Move the markers a parser left behind in a question into real image fields:
+// markers in the stem become the question image, markers inside a choice become
+// that choice's image. Applied to every parsed question, so both the numbered
+// block parser and the legacy line scanner are covered without per-branch code.
+function exam_attach_images(array $q): array {
+    $q['img'] = $q['img'] ?? null;
+    foreach (['a', 'b', 'c', 'd'] as $L) {
+        $key = 'img_' . $L;
+        $q[$key] = $q[$key] ?? null;
+        if (($q[$L] ?? null) !== null) $q[$L] = trim(exam_img_take($q[$L], $q[$key]));
+    }
+    if (($q['text'] ?? null) !== null) $q['text'] = trim(exam_img_take($q['text'], $q['img']));
+    return $q;
 }
 
 // Inline identification series: "1. Paris 2. Tokyo 3. Rome" (or with ___ blanks).
@@ -464,8 +561,21 @@ function parse_exam_text_legacy(array $lines): array {
             ];
 
             $hasOpts = false;
+            $curOpt = null;
             foreach ($lookahead as $la) {
+                // A picture on its own line: keep it with the choice it follows
+                // (or with the stem) so exam_attach_images can turn it into an
+                // image instead of letting it vanish between the lines.
+                $mk = null;
+                $laText = exam_img_take($la, $mk);
+                if ($mk !== null && trim($laText) === '') {
+                    if ($curOpt !== null && ($q[$curOpt] ?? null) !== null) $q[$curOpt] .= "\n" . $la;
+                    else $q['text'] .= "\n" . $la;
+                    $i++; // consume line
+                    continue;
+                }
                 if (preg_match('/^[A-D][.):]/i', $la)) {
+                    $curOpt = strtolower($la[0]);
                     $parts = $splitOptionParts($la);
                     $assignOptions($q, $parts);
                     $hasOpts = true;
@@ -507,6 +617,16 @@ function parse_exam_text_legacy(array $lines): array {
                 }
                 if (preg_match('/^[A-D][.):]/i', $gl)) {
                     $hasOpts = true;
+                    $lastConsumed = $i + $gi;
+                    continue;
+                }
+                // A picture on its own line stays with this question even after
+                // the choices: without this it would break the block and steal
+                // this question's Answer line.
+                $mk = null;
+                $glText = exam_img_take($gl, $mk);
+                if ($mk !== null && trim($glText) === '') {
+                    $textParts[] = $gl;
                     $lastConsumed = $i + $gi;
                     continue;
                 }
@@ -578,6 +698,12 @@ function import_decode_payload(string $payload): array {
     $data = json_decode($raw, true);
     if (!is_array($data)) return [];
     $opt = function ($v) { return ($v === null || $v === '') ? null : (string)$v; };
+    // picture tokens are short identifiers (img1, img2, ...); anything else is
+    // dropped so a hand-edited payload can never inject arbitrary column data
+    $tok = function ($v) {
+        $v = (string)$v;
+        return ($v !== '' && preg_match('/^[A-Za-z0-9_]{1,64}$/', $v)) ? $v : null;
+    };
     $out = [];
     foreach ($data as $q) {
         if (!is_array($q)) continue;
@@ -595,12 +721,18 @@ function import_decode_payload(string $payload): array {
             'steps_data' => isset($q['steps_data']) && $q['steps_data'] !== '' ? (string)$q['steps_data'] : null,
             'answer' => (string)($q['answer'] ?? ''),
             'points' => max(1, (int)($q['points'] ?? 1)),
+            'img' => $tok($q['img'] ?? null),
+            'img_a' => $tok($q['img_a'] ?? null),
+            'img_b' => $tok($q['img_b'] ?? null),
+            'img_c' => $tok($q['img_c'] ?? null),
+            'img_d' => $tok($q['img_d'] ?? null),
         ];
     }
     return $out;
 }
 
 $imported = 0; $error = ''; $preview = null; $payload = '';
+$batch = ''; $staged = []; $imgSkipped = 0; $imgFailed = 0;
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     check_csrf();
     try {
@@ -608,13 +740,38 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (isset($_POST['confirm'])) {
             $qs = import_decode_payload($_POST['payload'] ?? '');
             if (!$qs) throw new RuntimeException('Nothing to import — please upload the file again.');
+            // Resolve the payload's picture tokens against the pictures staged
+            // for this preview (they were compressed when the file was parsed).
+            $batch = preg_replace('/[^a-f0-9]/', '', (string)($_POST['batch'] ?? ''));
+            $imgs = [];
+            if ($batch !== '') {
+                $st = db()->prepare('SELECT token, data_uri FROM exam_import_images WHERE batch_id=? AND user_id=?');
+                $st->execute([$batch, $user['id']]);
+                foreach ($st->fetchAll() as $r) $imgs[$r['token']] = $r['data_uri'];
+            }
+            $resolvePic = function ($tok) use ($imgs): ?string {
+                $tok = (string)$tok;
+                return ($tok !== '' && isset($imgs[$tok])) ? $imgs[$tok] : null;
+            };
             $st = db()->prepare('SELECT COALESCE(MAX(sort_order),0) m FROM questions WHERE exam_id=?');
             $st->execute([$exam_id]); $n = (int)$st->fetch()['m'];
-            $ins = db()->prepare('INSERT INTO questions (exam_id, question_text, qtype, option_a, option_b, option_c, option_d, steps_data, correct_answer, points, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+            $ins = db()->prepare('INSERT INTO questions (exam_id, question_text, qtype, option_a, option_b, option_c, option_d, steps_data, correct_answer, points, sort_order, question_image, option_a_image, option_b_image, option_c_image, option_d_image) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
             foreach ($qs as $q) {
                 $n++;
-                $ins->execute([$exam_id, $q['text'], $q['qtype'], $q['a'] ?? null, $q['b'] ?? null, $q['c'] ?? null, $q['d'] ?? null, $q['steps_data'] ?? null, $q['answer'], $q['points'], $n]);
+                $ins->execute([
+                    $exam_id, $q['text'], $q['qtype'],
+                    $q['a'] ?? null, $q['b'] ?? null, $q['c'] ?? null, $q['d'] ?? null,
+                    $q['steps_data'] ?? null, $q['answer'], $q['points'], $n,
+                    $resolvePic($q['img'] ?? null),
+                    $resolvePic($q['img_a'] ?? null), $resolvePic($q['img_b'] ?? null),
+                    $resolvePic($q['img_c'] ?? null), $resolvePic($q['img_d'] ?? null),
+                ]);
                 $imported++;
+            }
+            // Staged pictures are single-use: clear them once imported.
+            if ($batch !== '') {
+                $st = db()->prepare('DELETE FROM exam_import_images WHERE batch_id=? AND user_id=?');
+                $st->execute([$batch, $user['id']]);
             }
             // Importing only appends questions, but re-score anyway so any
             // attempt that had no answers recorded (or stale totals) catches up.
@@ -629,28 +786,82 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $ext = strtolower(pathinfo($_FILES['examfile']['name'], PATHINFO_EXTENSION));
         if (!in_array($ext, ['docx', 'txt'], true)) throw new RuntimeException('Only .docx or .txt files are accepted.');
-        $raw = $ext === 'docx' ? docx_to_text($_FILES['examfile']['tmp_name'])
-                               : file_get_contents($_FILES['examfile']['tmp_name']);
+        if ($ext === 'docx') {
+            $doc = docx_read($_FILES['examfile']['tmp_name']);
+            $raw = $doc['text'];
+            $images = $doc['images'];
+        } else {
+            $raw = (string)file_get_contents($_FILES['examfile']['tmp_name']);
+            $images = [];
+        }
+
+        // More pictures than one file may carry: drop the extras (markers and
+        // all) so the preview can report exactly how many were left out.
+        if (count($images) > QIMG_IMPORT_MAX) {
+            $keep = array_slice($images, 0, QIMG_IMPORT_MAX, true);
+            $imgSkipped = count($images) - count($keep);
+            foreach (array_diff_key($images, $keep) as $tok => $unused) {
+                $raw = str_replace('[[IMG:' . $tok . ']]', '', $raw);
+            }
+            $images = $keep;
+        }
+
+        // Compress + stage the pictures BEFORE parsing, so a marker whose
+        // picture cannot be read disappears from the text up front.
+        $batch = bin2hex(random_bytes(16));
+        foreach ($images as $tok => $bytes) {
+            [$uri] = qimg_normalise($bytes);
+            if ($uri === null) {
+                $imgFailed++;
+                $raw = str_replace('[[IMG:' . $tok . ']]', '', $raw);
+            } else {
+                $staged[$tok] = $uri;
+            }
+        }
+
         $qs = parse_exam_text($raw);
         if (!$qs) {
             $snippet = trim(preg_replace('/\s+/', ' ', substr($raw, 0, 300)));
             throw new RuntimeException('No valid questions found. Follow the sample format below (need "Answer:" line per question). Text read from your file starts with: "' . $snippet . '"');
         }
+
+        // Park the pictures in the DB so the hidden preview payload only has to
+        // carry short tokens. One active preview per teacher: uploading again
+        // clears whatever an earlier, abandoned preview left behind.
+        $st = db()->prepare('DELETE FROM exam_import_images WHERE user_id=?');
+        $st->execute([$user['id']]);
+        if ($staged) {
+            $st = db()->prepare('INSERT INTO exam_import_images (batch_id, user_id, token, data_uri) VALUES (?, ?, ?, ?)');
+            foreach ($staged as $tok => $uri) $st->execute([$batch, $user['id'], $tok, $uri]);
+        }
+
         $preview = $qs;
         $payload = import_encode_payload($qs);
     } catch (Throwable $ex) { $error = $ex->getMessage(); }
 }
+
+// Token -> staged data URI, for rendering the preview.
+$pict = function ($tok) use ($staged): ?string {
+    $tok = (string)$tok;
+    return ($tok !== '' && isset($staged[$tok])) ? $staged[$tok] : null;
+};
 
 $title = 'Import from Word';
 include __DIR__ . '/includes/header.php';
 ?>
 <?php if ($preview !== null): ?>
 <div class="card">
-  <p class="hint">Exam: <b><?= e($exam['title']) ?></b> · <b><?= count($preview) ?></b> question(s) read from your file. Review them below — <b>nothing has been saved yet</b>.</p>
+  <p class="hint">Exam: <b><?= e($exam['title']) ?></b> · <b><?= count($preview) ?></b> question(s) read from your file<?php if ($staged): ?> · <b><?= count($staged) ?></b> picture(s) attached<?php endif; ?>. Review them below — <b>nothing has been saved yet</b>.</p>
+  <?php if ($imgSkipped > 0 || $imgFailed > 0): ?>
+  <p style="color:#92400e;background:#fef3c7;border:1px solid #fcd34d;padding:8px 12px;border-radius:8px">
+    ⚠ <b><?= $imgSkipped + $imgFailed ?> picture(s) were left out</b> — one Word file may carry at most <?= QIMG_IMPORT_MAX ?> images<?php if ($imgFailed > 0): ?>, and <?= $imgFailed ?> could not be read<?php endif; ?>. The affected questions are imported without their picture.
+  </p>
+  <?php endif; ?>
   <?php if ($error): ?><p style="color:#b91c1c"><b><?= e($error) ?></b></p><?php endif; ?>
   <form method="post">
     <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
     <input type="hidden" name="payload" value="<?= e($payload) ?>">
+    <input type="hidden" name="batch" value="<?= e($batch) ?>">
     <div class="btnrow"><button class="btn" type="submit" name="confirm" value="1">Import <?= count($preview) ?> question(s)</button>
     <a class="btn ghost" href="teacher_questions.php?exam_id=<?= $exam_id ?>">Cancel</a></div>
   </form>
@@ -660,9 +871,13 @@ include __DIR__ . '/includes/header.php';
   <?php $i = 1; foreach ($preview as $q): ?>
   <div class="q">
     <h3><?= $i++ ?>. <?= ebr($q['text']) ?> <small class="hint">[<?= e($q['qtype']) ?> · <?= (int)$q['points'] ?> pt(s)]</small></h3>
+    <?= qimg_html($pict($q['img'] ?? null), 'Question illustration') ?>
     <?php if ($q['qtype'] === 'mcq'): ?>
-      <?php foreach (['a', 'b', 'c', 'd'] as $L): $ov = $q[$L]; if ($ov === null || $ov === '') continue; ?>
-      <div class="hint"><?= strtoupper($L) ?>. <?= ebr($ov) ?></div>
+      <?php foreach (['a', 'b', 'c', 'd'] as $L):
+        $ov = $q[$L];
+        $oimg = $pict($q['img_' . $L] ?? null);
+        if (($ov === null || $ov === '') && $oimg === null) continue; ?>
+      <div class="hint"><?= strtoupper($L) ?>. <?= ($ov !== null && $ov !== '') ? ebr($ov) : '' ?><?= qimg_html($oimg, 'Option ' . strtoupper($L), 'opt-img') ?></div>
       <?php endforeach; ?>
     <?php elseif ($q['qtype'] === 'truefalse'): ?>
       <div class="hint">True / False</div>
@@ -686,7 +901,7 @@ include __DIR__ . '/includes/header.php';
 </div>
 <?php else: ?>
 <div class="card">
-  <p class="hint">Exam: <b><?= e($exam['title']) ?></b> · Upload a Word <code class="inline">.docx</code> (or plain <code class="inline">.txt</code>) file. Blank line separates questions. You will see a preview before anything is saved.</p>
+  <p class="hint">Exam: <b><?= e($exam['title']) ?></b> · Upload a Word <code class="inline">.docx</code> (or plain <code class="inline">.txt</code>) file. Blank line separates questions. Pictures inside the <code class="inline">.docx</code> are imported with their question too (up to 30 per file). You will see a preview before anything is saved.</p>
   <?php if ($error): ?><p style="color:#b91c1c"><b><?= e($error) ?></b></p><?php endif; ?>
   <form method="post" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
