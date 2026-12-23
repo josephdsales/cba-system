@@ -56,6 +56,7 @@ include __DIR__ . '/includes/header.php';
     <?= $attempt['percentage'] >= $attempt['passing_percent'] ? '<span class="badge b-published">PASSED</span>' : '<span class="badge b-closed">FAILED</span>' ?></p>
   <div class="btnrow no-print">
     <a class="btn" href="student_download.php?attempt_id=<?= $attempt_id ?>">⬇ Download as PDF</a>
+    <a class="btn ghost" href="student_download.php?attempt_id=<?= $attempt_id ?>&amp;format=docx" title="Word file — keeps every symbol (π, √, ≤) and can be edited">⬇ Download as Word</a>
     <a class="btn ghost" href="student_scores.php">Back to scores</a>
   </div>
 </div>

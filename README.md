@@ -142,6 +142,24 @@ How it behaves:
 
 A backup covers one teacher's exams and their results — student accounts, sections and global settings live in the database and are covered by the usual database backup, not by this file.
 
+## Word download (.docx) for results
+
+Every result review now offers **two** downloads instead of one:
+
+- **⬇ Download as PDF** — the fixed-layout record, as before.
+- **⬇ Download as Word** — a `.docx` with the *same* content, on the student's own result page (`student_review.php`) and on the teacher's per-student review (`teacher_review.php`).
+
+Why it exists: `includes/pdf.php` writes text with a Helvetica font encoded as WINDOWS-1252, so symbols with no Latin-1 equivalent are **dropped** (`π √ ∑ α θ ∞ ≈`) or approximated (`≤` becomes `<=`). For a mathematics paper that is a real loss. A `.docx` is UTF-8 XML inside a ZIP — Word lays it out with the reader's own fonts, so **every symbol survives** and nothing has to be subset.
+
+How it is built:
+
+- `includes/review_export.php` is the single source of truth for what a result contains: `review_load()` fetches the attempt (role-scoped) and `review_blocks()` turns it into a list of text/image blocks. Both the PDF and the Word exporters walk that same list, so the two formats cannot drift apart.
+- The **student** version never queries `correct_answer` or `steps_data` — the answer key is not in the document, only a `Correct`/`Wrong` marker and the student's own answers. The teacher version includes the key.
+- `includes/docx.php` is a small OOXML writer (no libraries beyond PHP's `zip` extension, already installed in the Dockerfile). Question and choice pictures are embedded as real Word images, scaled to fit the page.
+- Both formats shuffle questions with the attempt's `shuffle_seed`, so the order matches what the student actually answered.
+
+Other exports (summary, class record, all-exams) are still PDF-only.
+
 ## Files
 
 | File | Purpose |
@@ -153,6 +171,7 @@ A backup covers one teacher's exams and their results — student accounts, sect
 | `teacher_exams.php` / `teacher_questions.php` / `teacher_import.php` / `teacher_results.php` / `teacher_student_results.php` / `teacher_sections.php` / `teacher_password.php` | Teacher panel |
 | `student_exams.php` / `student_take.php` / `student_scores.php` / `student_password.php` | Student panel |
 | `sections_manage.php` | Shared sections logic (admin + teacher) |
-| `includes/` | config, auth, header/footer, `schema.php` (migrations), `qimages.php` (question images), `backup.php` (per-teacher backup), `pdf.php` (PDF writer) |
+| `includes/` | config, auth, header/footer, `schema.php` (migrations), `qimages.php` (question images), `backup.php` (per-teacher backup), `pdf.php` (PDF writer), `docx.php` (Word writer), `review_export.php` (shared result content for PDF + Word) |
+| `student_download.php` / `teacher_download.php` | Result downloads — PDF or Word (`?format=docx`) |
 | `assets/` | responsive CSS + exam timer JS |
 | `database/schema.sql` | MySQL schema (import once) |

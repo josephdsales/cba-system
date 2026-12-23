@@ -46,6 +46,7 @@ include __DIR__ . '/includes/header.php';
   </p>
   <div class="btnrow">
     <a class="btn" href="teacher_download.php?attempt_id=<?= $attempt_id ?>">⬇ Download as PDF</a>
+    <a class="btn ghost" href="teacher_download.php?attempt_id=<?= $attempt_id ?>&amp;format=docx" title="Word file — keeps every symbol (π, √, ≤) and can be edited">⬇ Download as Word</a>
     <?php
     $backQs = [];
     if (!empty($_GET['q'])) $backQs['q'] = $_GET['q'];
