@@ -19,11 +19,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $mi_raw = to_upper_name(trim($_POST['mi'] ?? ''));
         $mi = $mi_raw !== '' ? rtrim($mi_raw, '.') . '.' : null;
         $fullname = $last . ', ' . $first . ($mi ? ' ' . $mi : '');
-        $gender = $_POST['gender'] ?? 'Other';
-        if (!in_array($gender, ['Male', 'Female', 'Other'], true)) $gender = 'Other';
+        $gender = $_POST['gender'] ?? '';
+        if (!in_array($gender, ['Male', 'Female'], true)) $gender = '';
         $username = trim($_POST['username'] ?? '');
         $pass = $_POST['password'] ?? '';
-        if (strlen($last) < 2 || strlen($first) < 2 || strlen($username) < 3) set_flash('Last name, first name (min 2 chars) and username (min 3 chars) required.');
+        if (strlen($last) < 2 || strlen($first) < 2 || strlen($username) < 3 || $gender === '') set_flash('Last name, first name (min 2 chars), username (min 3 chars) and gender (Male/Female) required.');
         else {
             if (username_taken($username, $id)) {
                 set_flash('Username already taken. Choose another.');
@@ -83,8 +83,9 @@ include __DIR__ . '/includes/header.php';
       <div><label>Last name</label><input type="text" name="lastname" required value="<?= e($edit['lastname'] ?? '') ?>"></div>
       <div><label>First name</label><input type="text" name="firstname" required value="<?= e($edit['firstname'] ?? '') ?>"></div>
       <div><label>Middle initial (optional)</label><input type="text" name="mi" maxlength="3" value="<?= e($edit['mi'] ?? '') ?>"></div>
-      <div><label>Gender</label><select name="gender">
-        <?php foreach (['Male','Female','Other'] as $g): ?><option <?= (($edit['gender'] ?? 'Other') === $g) ? 'selected' : '' ?>><?= $g ?></option><?php endforeach; ?>
+      <div><label>Gender</label><select name="gender" required>
+        <?php if ($edit && !in_array($edit['gender'] ?? '', ['Male', 'Female'], true)): ?><option value="" disabled selected>— select gender —</option><?php endif; ?>
+        <?php foreach (['Male','Female'] as $g): ?><option <?= (($edit['gender'] ?? 'Male') === $g) ? 'selected' : '' ?>><?= $g ?></option><?php endforeach; ?>
       </select></div>
       <div><label>Username</label><input type="text" name="username" required value="<?= e($edit['username'] ?? '') ?>"></div>
       <div><label>Password <?= $edit ? '(leave blank to keep)' : '' ?></label><input type="password" name="password" <?= $edit ? '' : 'required' ?>></div>

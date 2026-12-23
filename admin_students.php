@@ -22,12 +22,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $first = to_upper_name(trim($_POST['firstname'] ?? ''));
         $mi_raw = to_upper_name(trim($_POST['mi'] ?? ''));
         $mi = $mi_raw !== '' ? rtrim($mi_raw, '.') . '.' : null;
-        $gender = $_POST['gender'] ?? 'Other';
-        if (!in_array($gender, ['Male', 'Female', 'Other'], true)) $gender = 'Other';
+        $gender = $_POST['gender'] ?? '';
+        if (!in_array($gender, ['Male', 'Female'], true)) $gender = '';
         $section = (int)($_POST['section_id'] ?? 0);
         $username = trim($_POST['username'] ?? '');
-        if (strlen($last) < 2 || strlen($first) < 2 || strlen($username) < 3) {
-            set_flash('Last name, first name (min 2 chars) and username (min 3 chars) are required.');
+        if (strlen($last) < 2 || strlen($first) < 2 || strlen($username) < 3 || $gender === '') {
+            set_flash('Last name, first name (min 2 chars), username (min 3 chars) and gender (Male/Female) are required.');
         } else {
             if (username_taken($username, $id)) {
                 set_flash('Username already taken. Choose another.');
@@ -47,13 +47,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $first = to_upper_name(trim($_POST['firstname'] ?? ''));
         $mi_raw = to_upper_name(trim($_POST['mi'] ?? ''));
         $mi = $mi_raw !== '' ? rtrim($mi_raw, '.') . '.' : null;
-        $gender = $_POST['gender'] ?? 'Other';
-        if (!in_array($gender, ['Male', 'Female', 'Other'], true)) $gender = 'Other';
+        $gender = $_POST['gender'] ?? '';
+        if (!in_array($gender, ['Male', 'Female'], true)) $gender = '';
         $section = (int)($_POST['section_id'] ?? 0);
         $username = trim($_POST['username'] ?? '');
         $password = $_POST['new_password'] ?? '';
-        if (strlen($last) < 2 || strlen($first) < 2 || strlen($username) < 3 || strlen($password) < 6) {
-            set_flash('Last name, first name (min 2 chars), username (min 3 chars) and password (min 6 chars) are required.');
+        if (strlen($last) < 2 || strlen($first) < 2 || strlen($username) < 3 || strlen($password) < 6 || $gender === '') {
+            set_flash('Last name, first name (min 2 chars), username (min 3 chars), password (min 6 chars) and gender (Male/Female) are required.');
         } elseif (username_taken($username)) {
             set_flash('Username already taken. Choose another.');
         } else {
@@ -159,8 +159,8 @@ function sort_link($label, $key) {
       <label>Middle initial (optional)</label>
       <input type="text" name="mi" maxlength="3" placeholder="e.g. D.">
       <div class="grid two">
-        <div><label>Gender</label><select name="gender">
-          <?php foreach (['Male', 'Female', 'Other'] as $g): ?><option><?= $g ?></option><?php endforeach; ?>
+        <div><label>Gender</label><select name="gender" required>
+          <?php foreach (['Male', 'Female'] as $g): ?><option><?= $g ?></option><?php endforeach; ?>
         </select></div>
         <div><label>Section</label><select name="section_id">
           <option value="0">— none —</option>
@@ -190,8 +190,9 @@ function sort_link($label, $key) {
     <label>Middle initial (optional)</label>
     <input type="text" name="mi" maxlength="3" value="<?= e($edit['mi'] ?? '') ?>">
     <div class="grid two">
-      <div><label>Gender</label><select name="gender">
-        <?php foreach (['Male', 'Female', 'Other'] as $g): ?><option <?= (($edit['gender'] ?? '') === $g) ? 'selected' : '' ?>><?= $g ?></option><?php endforeach; ?>
+      <div><label>Gender</label><select name="gender" required>
+        <?php if (!in_array($edit['gender'] ?? '', ['Male', 'Female'], true)): ?><option value="" disabled selected>— select gender —</option><?php endif; ?>
+        <?php foreach (['Male', 'Female'] as $g): ?><option <?= (($edit['gender'] ?? '') === $g) ? 'selected' : '' ?>><?= $g ?></option><?php endforeach; ?>
       </select></div>
       <div><label>Section</label><select name="section_id">
         <option value="0">— none —</option>

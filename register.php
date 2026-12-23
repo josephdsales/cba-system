@@ -36,7 +36,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $username = trim($_POST['username'] ?? '');
     $p1 = $_POST['password'] ?? ''; $p2 = $_POST['password2'] ?? '';
     if (strlen($last) < 2 || strlen($first) < 2) $error = 'Please enter your last name and first name.';
-    elseif (!in_array($gender, ['Male','Female','Other'], true)) $error = 'Please select gender.';
+    elseif (!in_array($gender, ['Male','Female'], true)) $error = 'Please select gender.';
     elseif ($section <= 0) $error = 'Please select your section.';
     elseif (strlen($username) < 3) $error = 'Username must be at least 3 characters.';
     elseif (strlen($p1) < 6) $error = 'Password must be at least 6 characters.';
@@ -73,7 +73,7 @@ include __DIR__ . '/includes/header.php';
     <label>Gender</label>
     <select name="gender" required>
       <option value="">-- Select --</option>
-      <?php foreach (['Male','Female','Other'] as $g): ?>
+      <?php foreach (['Male','Female'] as $g): ?>
         <option <?= (($_POST['gender'] ?? '') === $g) ? 'selected' : '' ?>><?= $g ?></option>
       <?php endforeach; ?>
     </select>

@@ -173,7 +173,7 @@ $section_students = [];
 if ($sections) {
     $section_ids = array_column($sections, 'id');
     $placeholders = implode(',', array_fill(0, count($section_ids), '?'));
-    // Sort: Male first, then Female/Other; alphabetical (by last name) within each.
+    // Sort: Male first, then Female; alphabetical (by last name) within each.
     // fullname is stored as "Lastname, Firstname" so sorting by it sorts by last name.
     // LOWER() makes the sort case-insensitive on both MySQL and Postgres
     // (default collations sort uppercase before lowercase).

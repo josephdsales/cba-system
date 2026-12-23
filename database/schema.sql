@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS users (
   lastname VARCHAR(100) NULL,
   firstname VARCHAR(100) NULL,
   mi VARCHAR(10) NULL,
-  gender ENUM('Male','Female','Other') NOT NULL DEFAULT 'Other',
+  gender ENUM('Male','Female') NOT NULL DEFAULT 'Male',
   section_id INT NULL,
   username VARCHAR(60) NOT NULL UNIQUE,
   password_hash VARCHAR(255) NOT NULL,

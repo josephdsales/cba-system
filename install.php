@@ -25,7 +25,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $st->execute([$admin_name, $hash, $row['id']]);
             } else {
                 $st = db()->prepare("INSERT INTO users (fullname, gender, username, password_hash, role)
-                    VALUES (?, 'Other', ?, ?, 'admin')");
+                    VALUES (?, 'Male', ?, ?, 'admin')");
                 $st->execute([$admin_name, $admin_user, $hash]);
             }
             $msg = "Setup complete. Admin account '{$admin_user}' is ready. DELETE install.php now, then Login.";

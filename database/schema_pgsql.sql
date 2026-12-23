@@ -19,8 +19,8 @@ CREATE TABLE IF NOT EXISTS users (
   lastname VARCHAR(100) NULL,
   firstname VARCHAR(100) NULL,
   mi VARCHAR(10) NULL,
-  gender VARCHAR(10) NOT NULL DEFAULT 'Other'
-    CHECK (gender IN ('Male','Female','Other')),
+  gender VARCHAR(10) NOT NULL DEFAULT 'Male'
+    CHECK (gender IN ('Male','Female')),
   section_id INT NULL REFERENCES sections(id) ON DELETE SET NULL,
   username VARCHAR(60) NOT NULL UNIQUE,
   password_hash VARCHAR(255) NOT NULL,
