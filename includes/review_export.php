@@ -172,8 +172,9 @@ function review_blocks(array $load): array {
 
 // The footer printed at the bottom of every page — identical in the PDF and
 // the Word file, so the two formats cannot disagree about the school name.
+// Spelled exactly as includes/footer.php spells it (the school name has a ñ).
 function review_footer_text(): string {
-    return 'DONA JUANA CHIOCO NATIONAL HIGH SCHOOL - Computer-based Assessment - JDS';
+    return 'DOÑA JUANA CHIOCO NATIONAL HIGH SCHOOL - Computer-based Assessment - JDS';
 }
 
 // A download filename that survives every browser: ASCII, no spaces.

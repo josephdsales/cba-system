@@ -286,8 +286,15 @@ class MiniPDF {
                 . ' >> /Contents ' . $cnum . ' 0 R >>';
             $objs[$cnum] = "<< /Length " . strlen($contents[$i]) . " >>\nstream\n" . $contents[$i] . 'endstream';
         }
-        $objs[$fontBase] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>';
-        $objs[$fontBase + 1] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>';
+        // /Encoding is REQUIRED to match what esc() writes: it converts text
+        // to WINDOWS-1252 (= WinAnsiEncoding) but, without this entry, every
+        // viewer falls back to its own default code table and mangles the
+        // accented characters. Measured in Chrome's PDF viewer on the same
+        // bytes: "DOÑA é ñ" came out as "DOÑA Ø æ" (tilde over the wrong
+        // letter, é as O-slash, ñ as a-ligature). ASCII is identical in both
+        // tables, so declaring it can only fix characters, never break them.
+        $objs[$fontBase] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>';
+        $objs[$fontBase + 1] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
         $max = $fontBase + 1;
         // Image XObjects come right after the fonts, numbered 1-based to match
         // the /Im<n> names referenced from each page's /XObject resources.

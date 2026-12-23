@@ -160,6 +160,12 @@ How it is built:
 
 Other exports (summary, class record, all-exams) are still PDF-only.
 
+### PDF accent fix (every PDF the system produces)
+
+`includes/pdf.php` writes text as WINDOWS-1252 bytes (`esc()`) but never told the font which code table that was, so **each viewer guessed** — in Chrome's PDF viewer `DOÑA é ñ` came out as `DOÑA Ø æ` (tilde over the wrong letter, `é` as `Ø`, `ñ` as `æ`). This is what made the **Download All Results** footer look misspelled.
+
+Both base-14 fonts now declare `/Encoding /WinAnsiEncoding`, which is exactly the table `esc()` targets. ASCII is identical in both tables, so characters that already worked cannot change — this can only fix them. Verified side by side in Chrome with byte-identical PDFs differing only in that entry. The school name is also now spelled `DOÑA` (with the tilde) in every PDF footer, matching `includes/footer.php`.
+
 ## Files
 
 | File | Purpose |
