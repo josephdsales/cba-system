@@ -11,6 +11,7 @@ Mobile-friendly online exam system: **PHP + MySQL**. Upload to any web host, ope
   - **Import exam from Word (.docx)** — see format below
   - **Add / edit / delete own sections** (teacher-created sections are visible only to that teacher)
   - **Images in questions & choices** — attach a picture to the question stem **and/or to each A–D option** (diagrams, charts, photos, screenshots). JPEG / PNG / GIF / WebP up to 8 MB each, automatically compressed to fit 2 MB. Students see them while taking the exam, in their review, and in the PDF downloads.
+  - **Backup & restore** — download all of your exams (questions, answer keys, points and images) as one `.json` file, or a single exam, and import it back later. Importing always adds **new draft copies**; nothing existing is ever changed. See below.
 - **Admin & sections**: admin sees all sections and can **assign a section to a specific teacher** (or leave it shared). Assigned sections are read-only for the teacher.
   - Add / edit / delete questions (MCQ, True/False, Identification, **Essay**)
   - View results per exam + question analysis + **grade essays** (pending list with counts)
@@ -121,6 +122,25 @@ All four question types are supported: **Multiple Choice** (options `A.`–`D.` 
 
 **Pictures inside the .docx are imported too** (up to 30 per file): an image placed under the question stem becomes the question's image, and an image on an option's line becomes that option's image. The preview shows every picture exactly as students will see it, so you can check the pairing before anything is saved.
 
+## Backup & restore (per teacher)
+
+Teacher → Exams has three backup controls in the toolbar, plus a **Backup** link on every exam row:
+
+- **⬇ Backup all** — one `.json` file with every exam that teacher owns and **every question in it**: text, A–D choices, answer key, points, order, arranging-steps data **and all images** (carried as base64, so the file is fully self-contained).
+- **Backup** (exam row) — the same, for just that one exam.
+- **Import backup** — upload a `.json` file made by either button.
+
+How it behaves:
+
+- **Results are not included.** Student attempts and scores stay in the CSV/PDF reports on each exam's *Results* page — a backup is teaching material, not student records.
+- **Importing always creates new copies.** Every exam in the file becomes a brand-new **Draft** exam under the account doing the import; nothing that already exists is ever updated or deleted. Importing the same file twice simply makes two copies, so it is always safe to re-import. Publish an imported exam when you want students to see it.
+- **Sections are matched by name.** If the file names a section that does not exist on this server, the exam is imported open to all sections — the confirmation message says how many.
+- **No database ids travel in the file**, so a backup can move between servers or between teacher accounts. Any unreadable image is skipped and counted in the confirmation instead of failing the whole import.
+- Imports run inside a transaction: if anything fails halfway, **nothing** is saved.
+- Limits: 40 MB per file, 500 exams and 10 000 questions per import.
+
+A backup covers one teacher's exams — student accounts, sections, settings and results live in the database and are covered by the usual database backup, not by this file.
+
 ## Files
 
 | File | Purpose |
@@ -132,6 +152,6 @@ All four question types are supported: **Multiple Choice** (options `A.`–`D.` 
 | `teacher_exams.php` / `teacher_questions.php` / `teacher_import.php` / `teacher_results.php` / `teacher_student_results.php` / `teacher_sections.php` / `teacher_password.php` | Teacher panel |
 | `student_exams.php` / `student_take.php` / `student_scores.php` / `student_password.php` | Student panel |
 | `sections_manage.php` | Shared sections logic (admin + teacher) |
-| `includes/` | config, auth, header/footer, `schema.php` (migrations), `qimages.php` (question images), `pdf.php` (PDF writer) |
+| `includes/` | config, auth, header/footer, `schema.php` (migrations), `qimages.php` (question images), `backup.php` (per-teacher backup), `pdf.php` (PDF writer) |
 | `assets/` | responsive CSS + exam timer JS |
 | `database/schema.sql` | MySQL schema (import once) |

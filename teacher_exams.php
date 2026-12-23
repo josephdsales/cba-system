@@ -1,7 +1,10 @@
 <?php
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/schema.php';
+require_once __DIR__ . '/includes/backup.php';   // pulls in includes/qimages.php
 $user = require_role('teacher');
+ensure_question_images();   // backup reads/writes the question image columns
 
 $sections = visible_sections((int)$user['id']);
 $show_new = isset($_GET['action']) && $_GET['action'] === 'new';
@@ -12,6 +15,14 @@ if (isset($_GET['edit'])) {
     $show_new = (bool)$edit;
 }
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    // post_max_size swallows $_POST AND $_FILES whole, which the CSRF check
+    // below would then report as a bogus "session expired". A real form from
+    // this page always carries csrf + action, so an empty body with bytes on
+    // the wire can only mean the upload blew the limit.
+    if (empty($_POST) && empty($_FILES) && (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) {
+        set_flash('That upload is too large for the server (limit 48 MB).');
+        header('Location: teacher_exams.php'); exit;
+    }
     check_csrf();
     $action = $_POST['action'] ?? '';
     if ($action === 'save') {
@@ -54,6 +65,59 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         set_flash('Exam deleted.');
         header('Location: teacher_exams.php'); exit;
     }
+    if ($action === 'backup_import') {
+        // (An upload over post_max_size is caught before check_csrf() above.)
+        $f = $_FILES['backup_file'] ?? null;
+        $err = (int)($f['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($err === UPLOAD_ERR_NO_FILE) set_flash('Choose a backup (.json) file first.');
+        elseif ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) set_flash('That file is too large for the server (limit 40 MB).');
+        elseif ($err !== UPLOAD_ERR_OK) set_flash('Upload failed (error ' . $err . ').');
+        elseif ((int)($f['size'] ?? 0) > BACKUP_MAX_BYTES) set_flash('Backup files are limited to 40 MB.');
+        elseif (!is_uploaded_file($f['tmp_name'] ?? '')) set_flash('Upload failed.');
+        else {
+            $json = file_get_contents($f['tmp_name']);
+            [$perr, $parsed, $pstats] = backup_parse($json === false ? '' : $json);
+            if ($perr !== null) {
+                set_flash($perr);
+            } else {
+                $res = backup_import($parsed, (int)$user['id'], backup_section_map((int)$user['id']));
+                if ($res['error'] !== null) {
+                    set_flash($res['error']);
+                } else {
+                    $msg = 'Backup imported: ' . $res['exams'] . ' exam(s) and ' . $res['questions']
+                        . ' question(s) added as NEW drafts — nothing already here was changed.';
+                    if ($res['no_section']) $msg .= ' ' . $res['no_section']
+                        . ' exam(s) had no matching section here and are open to all sections.';
+                    if ($pstats['dropped_images']) $msg .= ' ' . $pstats['dropped_images']
+                        . ' unreadable image(s) were skipped.';
+                    set_flash($msg);
+                }
+            }
+        }
+        header('Location: teacher_exams.php'); exit;
+    }
+}
+
+// Backup download: ?backup=all (every exam this teacher owns) or
+// ?backup=exam&exam_id=N (just one). Read-only, so no CSRF token needed.
+if (isset($_GET['backup'])) {
+    $mode = (string)$_GET['backup'];
+    $only = null;
+    $examTitle = null;
+    if ($mode === 'exam') {
+        $only = (int)($_GET['exam_id'] ?? 0);
+        $st = db()->prepare('SELECT title FROM exams WHERE id=? AND teacher_id=?');
+        $st->execute([$only, (int)$user['id']]);
+        if (!($row = $st->fetch())) {
+            set_flash('Exam not found.');
+            header('Location: teacher_exams.php'); exit;
+        }
+        $examTitle = (string)$row['title'];
+    } elseif ($mode !== 'all') {
+        header('Location: teacher_exams.php'); exit;
+    }
+    backup_stream((int)$user['id'], (string)$user['username'], $only, $examTitle);
+    exit;
 }
 
 $st = db()->prepare("SELECT e.*, s.name AS section_name, (SELECT COUNT(*) FROM questions q WHERE q.exam_id=e.id) AS qcount,
@@ -92,6 +156,14 @@ include __DIR__ . '/includes/header.php';
 <?php else: ?>
 <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
   <a class="btn" href="teacher_exams.php?action=new">+ Create Exam</a>
+  <a class="btn ghost" href="teacher_exams.php?backup=all" title="Download every exam you own, with all of its questions and images, as one .json file">⬇ Backup all</a>
+  <form method="post" enctype="multipart/form-data" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0"
+        onsubmit="return backupImportCheck(this)">
+    <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
+    <input type="hidden" name="action" value="backup_import">
+    <input type="file" name="backup_file" accept=".json,application/json" required title="A .json file exported from this page">
+    <button class="btn ghost" type="submit" title="Adds every exam in the file as NEW drafts — nothing already here is changed">Import backup</button>
+  </form>
   <input type="text" id="exam-search" placeholder="Search exams (title, section, status)..." style="flex:1;min-width:200px" autocomplete="off">
 </div>
 <?php endif; ?>
@@ -109,6 +181,7 @@ include __DIR__ . '/includes/header.php';
       <a class="btn small ghost" href="teacher_import.php?exam_id=<?= $x['id'] ?>">Import Word</a>
       <a class="btn small ghost" href="teacher_exams.php?edit=<?= $x['id'] ?>">Edit</a>
       <a class="btn small ghost" href="teacher_results.php?exam_id=<?= $x['id'] ?>">Results</a>
+      <a class="btn small ghost" href="teacher_exams.php?backup=exam&amp;exam_id=<?= $x['id'] ?>" title="Download this exam and its questions (with images) as a .json backup">Backup</a>
       <form method="post" style="display:inline" onsubmit="return confirm('Delete this exam and all its questions/results?')">
         <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
         <input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="<?= $x['id'] ?>">
@@ -122,6 +195,18 @@ include __DIR__ . '/includes/header.php';
   </tbody>
 </table></div></div>
 <script>
+// Backup import: sanity-check the picked file, then confirm — the import only
+// ever ADDS new draft exams, so make that promise explicit before it runs.
+function backupImportCheck(form) {
+  var inp = form.querySelector('input[type=file]');
+  if (!inp || !inp.files.length) { alert('Choose a backup (.json) file first.'); return false; }
+  if (!/\.json$/i.test(inp.files[0].name)) {
+    alert('Backup files end in .json — use the Backup button to export one first.');
+    return false;
+  }
+  return confirm('Import this backup?\n\nEvery exam in the file is added as a NEW draft exam, with all of its questions and images.\n\nNothing already here is changed.');
+}
+
 // Live search: filter exam rows while typing
 (function () {
   var input = document.getElementById('exam-search');
