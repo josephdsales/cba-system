@@ -38,9 +38,24 @@ class DocxWriter {
     private array $extUsed = [];
     private int $rIdSeq = 2;        // rId1 is styles.xml
     private int $mediaSeq = 0;
-    private int $docPrSeq = 0;
+    /** @var string|null footer text (one paragraph per "\n"-separated line) */
+    private ?string $footerText = null;
+    private int $footerRid = 0;     // reserved when setFooter() runs
+    private int $settingsRid = 0;   // settings.xml (tells Word to refresh fields)
 
     // ---------- building ----------
+
+    // Text repeated at the bottom of every page, matching MiniPDF::setFooter()
+    // (8 pt, left-aligned; "Page X of Y" on the right like the PDF).
+    // Must be called before files()/send(); the part and its relationships are
+    // allocated once, so calling it twice only replaces the text.
+    public function setFooter(string $text): void {
+        if ($this->footerRid === 0) {
+            $this->footerRid  = $this->rIdSeq++;
+            $this->settingsRid = $this->rIdSeq++;
+        }
+        $this->footerText = $text;
+    }
 
     // A run of text. $size is in points, $indent in levels (0.5" each),
     // $gap is spacing after the paragraph in points.
@@ -122,13 +137,18 @@ class DocxWriter {
 
     /** Every file in the package: path => content. Used by send() and tests. */
     public function files(): array {
-        return [
+        $out = [
             '[Content_Types].xml'          => $this->contentTypesXml(),
             '_rels/.rels'                  => $this->rootRelsXml(),
             'word/document.xml'            => $this->documentXml(),
             'word/_rels/document.xml.rels' => $this->documentRelsXml(),
             'word/styles.xml'              => $this->stylesXml(),
-        ] + $this->media;
+        ];
+        if ($this->footerText !== null) {
+            $out['word/footer1.xml']  = $this->footerXml();
+            $out['word/settings.xml'] = $this->settingsXml();
+        }
+        return $out + $this->media;
     }
 
     private static function esc(string $s): string {
@@ -154,6 +174,10 @@ class DocxWriter {
             . $defaults
             . '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
             . '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+            . ($this->footerText !== null
+                ? '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>'
+                  . '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>'
+                : '')
             . '</Types>';
     }
 
@@ -171,9 +195,52 @@ class DocxWriter {
                   . ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"'
                   . ' Target="' . self::esc($target) . '"/>';
         }
+        if ($this->footerText !== null) {
+            $out .= '<Relationship Id="rId' . $this->footerRid . '"'
+                  . ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"'
+                  . ' Target="footer1.xml"/>'
+                  . '<Relationship Id="rId' . $this->settingsRid . '"'
+                  . ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings"'
+                  . ' Target="settings.xml"/>';
+        }
         return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             . '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             . $out . '</Relationships>';
+    }
+
+    // The footer part: one paragraph per line, 8 pt like the PDF's footer,
+    // with "Page X of Y" pushed to the right margin by a right tab stop.
+    // PAGE/NUMPAGES are field codes; settings.xml makes Word refresh them
+    // when the document opens (the cached "1" is a placeholder).
+    private function footerXml(): string {
+        $lines = explode("\n", (string)$this->footerText);
+        $tabPos = 11906 - 1440 - 1440;              // page width - both margins, twips
+        $body = '';
+        foreach ($lines as $i => $text) {
+            $last = ($i === count($lines) - 1);
+            $pPr = '<w:pPr><w:tabs><w:tab w:val="right" w:pos="' . $tabPos . '"/></w:tabs>'
+                 . '<w:spacing w:after="0"/></w:pPr>';
+            $rPr = '<w:rPr><w:sz w:val="16"/><w:szCs w:val="16"/></w:rPr>';   // 8 pt
+            $body .= '<w:p>' . $pPr
+                  . '<w:r>' . $rPr . '<w:t xml:space="preserve">' . self::esc($text) . '</w:t></w:r>';
+            if ($last) {
+                $body .= '<w:r>' . $rPr . '<w:tab/><w:t xml:space="preserve">Page </w:t></w:r>'
+                      . '<w:fldSimple w:instr=" PAGE "><w:r>' . $rPr . '<w:t>1</w:t></w:r></w:fldSimple>'
+                      . '<w:r>' . $rPr . '<w:t xml:space="preserve"> of </w:t></w:r>'
+                      . '<w:fldSimple w:instr=" NUMPAGES "><w:r>' . $rPr . '<w:t>1</w:t></w:r></w:fldSimple>';
+            }
+            $body .= '</w:p>';
+        }
+        return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            . '<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            . $body . '</w:ftr>';
+    }
+
+    // Only job: ask Word to refresh fields (the page numbers) on open.
+    private function settingsXml(): string {
+        return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            . '<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            . '<w:updateFields w:val="true"/></w:settings>';
     }
 
     private function stylesXml(): string {
@@ -192,13 +259,17 @@ class DocxWriter {
 
     private function documentXml(): string {
         $body = '';
+        $imgN = 0;   // local, so files() can be called repeatedly with the same result
         foreach ($this->blocks as $b) {
             if ($b['t'] === 'line')       $body .= $this->paragraphXml($b);
-            elseif ($b['t'] === 'image')  $body .= $this->imageXml($b);
+            elseif ($b['t'] === 'image')  $body .= $this->imageXml($b, ++$imgN);
             else                          $body .= '<w:p/>';   // blank line
         }
-        // A4 with 1" margins, matching the PDF's page size.
-        $body .= '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+        // A4 with 1" margins, matching the PDF's page size. The footer
+        // reference must be the first child of sectPr (schema order).
+        $foot = $this->footerText !== null
+            ? '<w:footerReference w:type="default" r:id="rId' . $this->footerRid . '"/>' : '';
+        $body .= '<w:sectPr>' . $foot . '<w:pgSz w:w="11906" w:h="16838"/>'
                . '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"'
                . ' w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
 
@@ -229,8 +300,7 @@ class DocxWriter {
              . '</w:r></w:p>';
     }
 
-    private function imageXml(array $b): string {
-        $id = ++$this->docPrSeq;
+    private function imageXml(array $b, int $id): string {
         $ind = $b['indent'] > 0 ? '<w:ind w:left="' . ($b['indent'] * 720) . '"/>' : '';
         $size = 'cx="' . $b['cx'] . '" cy="' . $b['cy'] . '"';
         return '<w:p><w:pPr>' . $ind . '</w:pPr><w:r><w:drawing>'

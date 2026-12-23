@@ -155,7 +155,7 @@ How it is built:
 
 - `includes/review_export.php` is the single source of truth for what a result contains: `review_load()` fetches the attempt (role-scoped) and `review_blocks()` turns it into a list of text/image blocks. Both the PDF and the Word exporters walk that same list, so the two formats cannot drift apart.
 - The **student** version never queries `correct_answer` or `steps_data` — the answer key is not in the document, only a `Correct`/`Wrong` marker and the student's own answers. The teacher version includes the key.
-- `includes/docx.php` is a small OOXML writer (no libraries beyond PHP's `zip` extension, already installed in the Dockerfile). Question and choice pictures are embedded as real Word images, scaled to fit the page.
+- `includes/docx.php` is a small OOXML writer (no libraries beyond PHP's `zip` extension, already installed in the Dockerfile). Question and choice pictures are embedded as real Word images, scaled to fit the page. The **footer matches the PDF** — same school line at the bottom of every page, with live `PAGE`/`NUMPAGES` fields for "Page X of Y".
 - Both formats shuffle questions with the attempt's `shuffle_seed`, so the order matches what the student actually answered.
 
 Other exports (summary, class record, all-exams) are still PDF-only.

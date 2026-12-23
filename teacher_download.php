@@ -22,6 +22,7 @@ $blocks  = review_blocks($load);
 // ---- Word: UTF-8 end to end, so math symbols survive ----
 if ($format === 'docx') {
     $doc = new DocxWriter();
+    $doc->setFooter(review_footer_text());
     foreach ($blocks as $b) {
         if ($b['t'] === 'line') {
             $doc->line($b['text'], $b['size'], $b['bold'], 0, $b['gap']);
@@ -37,7 +38,7 @@ if ($format === 'docx') {
 
 // ---- PDF ----
 $pdf = new MiniPDF();
-$pdf->setFooter('DONA JUANA CHIOCO NATIONAL HIGH SCHOOL - Computer-based Assessment - JDS');
+$pdf->setFooter(review_footer_text());
 foreach ($blocks as $b) {
     if ($b['t'] === 'line') {
         $pdf->addLine($b['text'], $b['size'], $b['bold'], $b['gap']);

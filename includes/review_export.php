@@ -170,6 +170,12 @@ function review_blocks(array $load): array {
     return $b;
 }
 
+// The footer printed at the bottom of every page — identical in the PDF and
+// the Word file, so the two formats cannot disagree about the school name.
+function review_footer_text(): string {
+    return 'DONA JUANA CHIOCO NATIONAL HIGH SCHOOL - Computer-based Assessment - JDS';
+}
+
 // A download filename that survives every browser: ASCII, no spaces.
 function review_filename(string $prefix, string $title, string $who, string $ext): string {
     $slug = function (string $s): string {
