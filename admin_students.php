@@ -1,7 +1,20 @@
 <?php
 require __DIR__ . '/includes/config.php';
 require __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/student_import.php';
 $user = require_role('admin');
+
+// CSV template: the exact headers (and order) the import expects — the same
+// columns admin_students_download.php exports, so export → edit → re-import works.
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['import'] ?? '') === 'template') {
+    header('Content-Type: text/csv; charset=UTF-8');
+    header('Content-Disposition: attachment; filename="students_template.csv"');
+    $out = fopen('php://output', 'w');
+    fwrite($out, "\xEF\xBB\xBF");                 // BOM so Excel reads the accents
+    fputcsv($out, ['Fullname', 'Gender', 'Section', 'Username']);
+    fclose($out);
+    exit;
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     check_csrf();
@@ -14,6 +27,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!empty($_GET['sort'])) $qs['sort'] = $_GET['sort'];
     if (!empty($_GET['dir'])) $qs['dir'] = $_GET['dir'];
     if ($action === 'save' && !empty($_POST['id'])) $qs['scrollto'] = (int)$_POST['id'];
+    if (strpos($action, 'import_') === 0) $qs['import'] = 1;   // land back on the import panel
     if ($qs) $back .= '?' . http_build_query($qs);
     if ($action === 'save') {
         $id = (int)($_POST['id'] ?? 0);
@@ -80,6 +94,88 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $st->execute([(int)$_POST['id']]);
         set_flash('Student deleted.');
     }
+
+    // ---- bulk import: parse + validate, park the rows in the session ----
+    // Nothing is written to the database here — only import_commit does that,
+    // after the admin has seen the preview and pressed "Create".
+    if ($action === 'import_preview') {
+        $password = (string)($_POST['default_password'] ?? '');
+        $file = $_FILES['csv_file'] ?? null;
+        $err = null;
+        if (strlen($password) < 6) {
+            $err = 'The default password for imported students must be at least 6 characters.';
+        } elseif (!$file || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            $err = 'Choose a CSV file to import.';
+        } elseif ($file['size'] > STUDENT_IMPORT_MAX_BYTES) {
+            $err = 'The file is larger than 2 MB. Split it and import it in batches.';
+        } else {
+            $csv = file_get_contents($file['tmp_name']);
+            $secRows = db()->query('SELECT id, name FROM sections ORDER BY name')->fetchAll();
+            $parsed = student_import_parse($csv === false ? '' : $csv, $secRows);
+            if ($parsed['fatal'] !== null) {
+                $err = $parsed['fatal'];
+            } else {
+                $rows = $parsed['rows'];
+                // Usernames must be unique against the whole user table, not
+                // just this file (username_taken is case-insensitive).
+                foreach ($rows as &$pr) {
+                    if ($pr['error'] === null && username_taken($pr['username'])) {
+                        $pr['error'] = 'Username already exists';
+                    }
+                }
+                unset($pr);
+                $_SESSION['import_pending'] = ['rows' => $rows, 'password' => $password, 'ts' => time()];
+            }
+        }
+        if ($err !== null) set_flash($err);
+    }
+
+    // ---- bulk import: the confirmed INSERTs, one transaction ------------
+    if ($action === 'import_commit') {
+        $pend = $_SESSION['import_pending'] ?? null;
+        if (!$pend || time() - (int)($pend['ts'] ?? 0) > 1800) {
+            unset($_SESSION['import_pending']);
+            set_flash('The import preview has expired (30 minutes). Upload the file again.');
+        } else {
+            $created = 0;
+            $skipped = [];
+            $hash = password_hash($pend['password'], PASSWORD_DEFAULT);
+            try {
+                db()->beginTransaction();
+                $st = db()->prepare("INSERT INTO users (role, fullname, lastname, firstname, mi, gender, section_id, username, password_hash) VALUES ('student', ?, ?, ?, ?, ?, ?, ?, ?)");
+                foreach ($pend['rows'] as $pr) {
+                    if ($pr['error'] !== null) {
+                        $skipped[] = 'row ' . $pr['row'] . ': ' . $pr['error'];
+                        continue;
+                    }
+                    // Re-check: someone may have been added since the preview.
+                    if (username_taken($pr['username'])) {
+                        $skipped[] = 'row ' . $pr['row'] . ': username already exists';
+                        continue;
+                    }
+                    $st->execute([$pr['fullname'], $pr['lastname'], $pr['firstname'], $pr['mi'],
+                                  $pr['gender'], $pr['section_id'], $pr['username'], $hash]);
+                    $created++;
+                }
+                db()->commit();
+            } catch (PDOException $ex) {
+                if (db()->inTransaction()) db()->rollBack();
+                set_flash('Import failed, no students were created: ' . $ex->getMessage());
+                header('Location: ' . $back); exit;
+            }
+            unset($_SESSION['import_pending']);
+            $msg = 'Imported ' . $created . ' student(s).';
+            if ($skipped) {
+                $msg .= ' Skipped ' . count($skipped) . ': ' . implode(' | ', array_slice($skipped, 0, 3));
+                if (count($skipped) > 3) $msg .= ' | …';
+            }
+            set_flash($msg);
+        }
+    }
+    if ($action === 'import_cancel') {
+        unset($_SESSION['import_pending']);
+        set_flash('Import cancelled — no students were created.');
+    }
     header('Location: ' . $back); exit;
 }
 
@@ -130,6 +226,21 @@ if (isset($_SERVER['HTTP_X_REQUESTED_WITH']) && $_SERVER['HTTP_X_REQUESTED_WITH'
     exit;
 }
 
+// Pending bulk-import preview, parked in the session by import_preview.
+// 30-minute expiry: an abandoned preview must not be committable hours later.
+$import_pending = $_SESSION['import_pending'] ?? null;
+if ($import_pending !== null) {
+    if (time() - (int)($import_pending['ts'] ?? 0) > 1800) {
+        unset($_SESSION['import_pending']);
+        $import_pending = null;
+        set_flash('The import preview has expired (30 minutes). Upload the file again.');
+    } else {
+        $import_ready = 0;
+        foreach ($import_pending['rows'] as $pr) if ($pr['error'] === null) $import_ready++;
+        $import_pending['ready'] = $import_ready;
+    }
+}
+
 $title = 'Manage Students';
 $filter_qs = http_build_query(array_filter(['q' => $q ?: null, 'section' => $section_filter ?: null, 'sort' => $sort !== 'name' ? $sort : null, 'dir' => $sdir !== 'asc' ? $sdir : null]));
 include __DIR__ . '/includes/header.php';
@@ -174,6 +285,75 @@ function sort_link($label, $key) {
       <p class="hint">Names are stored UPPERCASE automatically. Username is case-insensitive (JOHN and john can't both exist).</p>
       <div class="btnrow"><button class="btn ok" type="submit">Add student</button></div>
     </form>
+  </details>
+</div>
+<div class="card">
+  <details <?= (isset($_GET['import']) || $import_pending) ? 'open' : '' ?> style="margin:0">
+    <summary style="cursor:pointer;font-weight:700;font-size:1.05rem;list-style:none">📥 Import students (CSV)</summary>
+    <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:14px">
+    <?php if ($import_pending): ?>
+      <p class="hint" style="margin-top:0">
+        <b>Preview — nothing has been created yet.</b>
+        <?= count($import_pending['rows']) ?> row(s) read:
+        <b style="color:var(--ok,#1a7f37)"><?= $import_pending['ready'] ?> ready</b>,
+        <b style="color:var(--danger,#c0392b)"><?= count($import_pending['rows']) - $import_pending['ready'] ?> with problems</b>.
+        Every imported student receives the default password you entered.
+      </p>
+      <div class="table-wrap" style="max-height:420px">
+      <table>
+        <thead><tr><th>Row</th><th>Fullname</th><th>Gender</th><th>Section</th><th>Username</th><th>Status</th></tr></thead>
+        <tbody>
+        <?php foreach ($import_pending['rows'] as $pr): ?>
+          <tr>
+            <td><?= (int)$pr['row'] ?></td>
+            <td><?= e($pr['fullname']) ?></td>
+            <td><?= $pr['gender'] !== '' ? e($pr['gender']) : '—' ?></td>
+            <td><?= $pr['section_name'] !== '' ? e($pr['section_name']) : '—' ?></td>
+            <td><?= e($pr['username']) ?></td>
+            <td><?= $pr['error'] === null
+                ? '<span style="color:var(--ok,#1a7f37)">✓ ready</span>'
+                : '<span style="color:var(--danger,#c0392b)">✗ ' . e($pr['error']) . '</span>' ?></td>
+          </tr>
+        <?php endforeach; ?>
+        </tbody>
+      </table>
+      </div>
+      <div class="btnrow" style="margin-top:12px">
+        <?php if ($import_pending['ready'] > 0): ?>
+        <form method="post" style="margin:0" onsubmit="return confirm('Create <?= (int)$import_pending['ready'] ?> student account(s)?')">
+          <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
+          <button class="btn ok" type="submit" name="action" value="import_commit">Create <?= (int)$import_pending['ready'] ?> student(s)</button>
+        </form>
+        <?php endif; ?>
+        <form method="post" style="margin:0" onsubmit="return confirm('Discard this preview? No students will be created.')">
+          <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
+          <button class="btn ghost" type="submit" name="action" value="import_cancel">Cancel</button>
+        </form>
+      </div>
+      <?php if ($import_pending['ready'] === 0): ?>
+      <p class="hint">No row can be imported yet — fix the file and upload it again.</p>
+      <?php else: ?>
+      <p class="hint">Rows with problems are skipped automatically. Fix the file and re-import to add them.</p>
+      <?php endif; ?>
+    <?php else: ?>
+      <form method="post" enctype="multipart/form-data">
+        <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
+        <input type="hidden" name="action" value="import_preview">
+        <p class="hint" style="margin-top:0">
+          One CSV file, up to <?= STUDENT_IMPORT_MAX_ROWS ?> rows / 2 MB.
+          Columns: <code>Fullname, Gender, Section, Username</code> —
+          <a href="admin_students.php?import=template">⬇ Download template</a>
+          (same columns as ⬇ Download (Excel), so you can export → edit → re-import).
+        </p>
+        <div class="grid two">
+          <div><label>CSV file</label><input type="file" name="csv_file" accept=".csv,.txt,text/csv" required></div>
+          <div><label>Password for every imported student</label><input type="text" name="default_password" required minlength="6" autocomplete="off" placeholder="min 6 characters"></div>
+        </div>
+        <p class="hint">Each row looks like <code>"CRUZ, JUAN D.",Male,10 AI,juancruz</code> — Fullname is <b>LAST, FIRST [M.]</b>, Gender is Male/Female (or M/F), Section must already exist (blank = none). You will see a preview before anything is created.</p>
+        <div class="btnrow"><button class="btn" type="submit">Preview import</button></div>
+      </form>
+    <?php endif; ?>
+    </div>
   </details>
 </div>
 <?php if ($edit): ?>

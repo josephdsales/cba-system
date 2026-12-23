@@ -166,6 +166,18 @@ Other exports (summary, class record, all-exams) are still PDF-only.
 
 Both base-14 fonts now declare `/Encoding /WinAnsiEncoding`, which is exactly the table `esc()` targets. ASCII is identical in both tables, so characters that already worked cannot change — this can only fix them. Verified side by side in Chrome with byte-identical PDFs differing only in that entry. The school name is also now spelled `DOÑA` (with the tilde) in every PDF footer, matching `includes/footer.php`.
 
+## Import students (CSV)
+
+**Admin → Students → 📥 Import students (CSV)** enrolls a whole class in one go.
+
+- **Same format as the export.** Columns are `Fullname,Gender,Section,Username`, and Fullname is `LAST, FIRST [M.]` — exactly what `admin_students.php` exports, so the workflow is *⬇ Download (Excel) → fix it in Excel → import it back*. A headers-only template is one click away (`admin_students.php?import=template`). Comma, semicolon and tab separators all work, a UTF-8 BOM and CRLF line endings are handled, and `M`/`F` count as `Male`/`Female`.
+- **One password for everyone.** You type a single default password in the form (min 6 characters) and every student in the file gets it — hand it out to the class once. Per-student **Reset PW** still works afterwards.
+- **Preview, then confirm.** Nothing is written when you upload: the file is parsed and each row is shown with its status (bad gender, missing field, unknown section, duplicate username — in the file *or* already in the system). Only **Create N student(s)** inserts the clean rows, inside one transaction that re-checks usernames as it goes. **Cancel** discards the preview; rows with problems are skipped and counted in the result message.
+- **Limits:** 1000 rows and 2 MB per file, and a preview expires after 30 minutes.
+- Names go through the same `to_upper_name()` normalisation as the Add form, so an imported student is indistinguishable from a typed one.
+
+The parsing and validation live in `includes/student_import.php` with no database and no HTML, so they can be tested on their own; the rest of the flow (upload, session preview, transaction, flash messages) is exercised against the real page over HTTP.
+
 ## Files
 
 | File | Purpose |
@@ -177,7 +189,7 @@ Both base-14 fonts now declare `/Encoding /WinAnsiEncoding`, which is exactly th
 | `teacher_exams.php` / `teacher_questions.php` / `teacher_import.php` / `teacher_results.php` / `teacher_student_results.php` / `teacher_sections.php` / `teacher_password.php` | Teacher panel |
 | `student_exams.php` / `student_take.php` / `student_scores.php` / `student_password.php` | Student panel |
 | `sections_manage.php` | Shared sections logic (admin + teacher) |
-| `includes/` | config, auth, header/footer, `schema.php` (migrations), `qimages.php` (question images), `backup.php` (per-teacher backup), `pdf.php` (PDF writer), `docx.php` (Word writer), `review_export.php` (shared result content for PDF + Word) |
+| `includes/` | config, auth, header/footer, `schema.php` (migrations), `qimages.php` (question images), `backup.php` (per-teacher backup), `student_import.php` (CSV student import), `pdf.php` (PDF writer), `docx.php` (Word writer), `review_export.php` (shared result content for PDF + Word) |
 | `student_download.php` / `teacher_download.php` | Result downloads — PDF or Word (`?format=docx`) |
 | `assets/` | responsive CSS + exam timer JS |
 | `database/schema.sql` | MySQL schema (import once) |
