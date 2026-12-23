@@ -5,6 +5,11 @@ require_once __DIR__ . '/includes/schema.php';
 require_once __DIR__ . '/includes/backup.php';   // pulls in includes/qimages.php
 $user = require_role('teacher');
 ensure_question_images();   // backup reads/writes the question image columns
+// The restore carries results, so every column an attempt uses must exist
+// before it is written (the same guards student_take.php relies on).
+ensure_anti_cheat();
+if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
+ensure_per_student_retake();
 
 $sections = visible_sections((int)$user['id']);
 $show_new = isset($_GET['action']) && $_GET['action'] === 'new';
@@ -84,10 +89,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($res['error'] !== null) {
                     set_flash($res['error']);
                 } else {
-                    $msg = 'Backup imported: ' . $res['exams'] . ' exam(s) and ' . $res['questions']
-                        . ' question(s) added as NEW drafts — nothing already here was changed.';
+                    $msg = 'Backup imported: ' . $res['exams'] . ' exam(s), ' . $res['questions']
+                        . ' question(s), ' . $res['assignments'] . ' assignment(s) and '
+                        . $res['results'] . ' result(s) added as NEW drafts — nothing already here was changed.';
                     if ($res['no_section']) $msg .= ' ' . $res['no_section']
                         . ' exam(s) had no matching section here and are open to all sections.';
+                    if ($res['missing_students']) $msg .= ' ' . $res['missing_students']
+                        . ' student(s) in the file do not exist here, so their assignments and results were skipped.';
                     if ($pstats['dropped_images']) $msg .= ' ' . $pstats['dropped_images']
                         . ' unreadable image(s) were skipped.';
                     set_flash($msg);
@@ -156,7 +164,7 @@ include __DIR__ . '/includes/header.php';
 <?php else: ?>
 <div class="card" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
   <a class="btn" href="teacher_exams.php?action=new">+ Create Exam</a>
-  <a class="btn ghost" href="teacher_exams.php?backup=all" title="Download every exam you own, with all of its questions and images, as one .json file">⬇ Backup all</a>
+  <a class="btn ghost" href="teacher_exams.php?backup=all" title="Download every exam you own — questions, images and results — as one .json file">⬇ Backup all</a>
   <form method="post" enctype="multipart/form-data" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0"
         onsubmit="return backupImportCheck(this)">
     <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
@@ -181,7 +189,7 @@ include __DIR__ . '/includes/header.php';
       <a class="btn small ghost" href="teacher_import.php?exam_id=<?= $x['id'] ?>">Import Word</a>
       <a class="btn small ghost" href="teacher_exams.php?edit=<?= $x['id'] ?>">Edit</a>
       <a class="btn small ghost" href="teacher_results.php?exam_id=<?= $x['id'] ?>">Results</a>
-      <a class="btn small ghost" href="teacher_exams.php?backup=exam&amp;exam_id=<?= $x['id'] ?>" title="Download this exam and its questions (with images) as a .json backup">Backup</a>
+      <a class="btn small ghost" href="teacher_exams.php?backup=exam&amp;exam_id=<?= $x['id'] ?>" title="Download this exam — questions, images and results — as a .json backup">Backup</a>
       <form method="post" style="display:inline" onsubmit="return confirm('Delete this exam and all its questions/results?')">
         <input type="hidden" name="csrf" value="<?= e(csrf_token()) ?>">
         <input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="<?= $x['id'] ?>">
@@ -204,7 +212,7 @@ function backupImportCheck(form) {
     alert('Backup files end in .json — use the Backup button to export one first.');
     return false;
   }
-  return confirm('Import this backup?\n\nEvery exam in the file is added as a NEW draft exam, with all of its questions and images.\n\nNothing already here is changed.');
+  return confirm('Import this backup?\n\nEvery exam in the file is added as a NEW draft exam, with all of its questions, images, assignments and results.\n\nResults for students who do not exist on this server are skipped and counted.\n\nNothing already here is changed.');
 }
 
 // Live search: filter exam rows while typing

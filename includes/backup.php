@@ -6,9 +6,12 @@
 // them: text, A-D choices, answer key, points, sort order, arranging-steps
 // data AND the question/choice images (base64 data URIs).
 //
-// Deliberately NOT included: student attempts and scores. Those stay in the
-// CSV/PDF reports on each exam's Results page — results are records that
-// belong to students, not teaching material.
+// Each exam carries its results too: who was assigned (exam_students), every
+// attempt (score, times, anti-cheat + remedial flags) and every per-question
+// answer. Students travel by USERNAME and answers point at questions by
+// POSITION within the exam — ids are local to one database, so a file can be
+// restored on another server or another account. Results for a student who
+// does not exist on the target server are skipped and counted, never invented.
 //
 // Import is always additive. Every exam in the file is INSERTed as a NEW
 // draft exam owned by the logged-in teacher; nothing existing is updated or
@@ -25,7 +28,7 @@ require_once __DIR__ . '/qimages.php';
 // File identity + format version. Bump BACKUP_VERSION when the shape changes;
 // older files stay importable, newer ones are refused with a clear message.
 const BACKUP_FORMAT  = 'cba-teacher-backup';
-const BACKUP_VERSION = 1;
+const BACKUP_VERSION = 2;   // v2 adds assignments, attempts and answers
 
 const BACKUP_MAX_BYTES       = 41943040; // 40 MB (below post_max_size = 48M)
 const BACKUP_MAX_EXAMS       = 500;
@@ -43,6 +46,15 @@ const BACKUP_EXAM_FIELDS = ['title', 'description', 'section_name', 'time_limit_
 const BACKUP_QUESTION_FIELDS = ['question_text', 'qtype', 'option_a', 'option_b', 'option_c',
     'option_d', 'steps_data', 'question_image', 'option_a_image', 'option_b_image',
     'option_c_image', 'option_d_image', 'correct_answer', 'points', 'sort_order'];
+
+// Results. Students are identified by username (not id) and answers by the
+// question's position in the exam's questions array (not question id), so the
+// file survives being restored somewhere else.
+const BACKUP_ASSIGNMENT_FIELDS = ['username', 'fullname', 'section_name', 'assigned_at', 'allow_retake'];
+const BACKUP_ATTEMPT_FIELDS = ['username', 'fullname', 'section_name', 'score', 'total', 'percentage',
+    'started_at', 'submitted_at', 'needs_grading', 'shuffle_seed', 'tab_violations',
+    'auto_submitted', 'is_remedial'];
+const BACKUP_ANSWER_FIELDS = ['question_index', 'student_answer', 'is_correct', 'points_earned'];
 
 // ---------------------------------------------
 // Small helpers
@@ -74,6 +86,20 @@ function backup_flag(mixed $v): int {
     return ($v === 1 || $v === '1' || $v === true) ? 1 : 0;
 }
 
+// Timestamp for a round trip. PDO hands back 'YYYY-MM-DD HH:MM:SS' on MySQL
+// and often '...SS.ffffff' on Postgres; MySQL's TIMESTAMP column has no
+// fractional part, so microseconds are dropped rather than sent back. Anything
+// unparseable or out of range becomes NULL — one bad value must not sink a
+// whole restore (the caller substitutes a usable time).
+function backup_time(mixed $v): ?string {
+    $s = trim((string)($v ?? ''));
+    if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/', $s, $m)) return null;
+    if (!checkdate((int)$m[2], (int)$m[3], (int)$m[1])) return null;
+    if ((int)$m[4] > 23 || (int)$m[5] > 59 || (int)$m[6] > 59) return null;
+    return sprintf('%04d-%02d-%02d %02d:%02d:%02d',
+        $m[1], $m[2], $m[3], $m[4], $m[5], $m[6]);
+}
+
 // Filename-safe slug: ASCII letters and digits only, so it survives any
 // browser and any filesystem. Non-Latin titles collapse to the fallback.
 function backup_slug(string $s): string {
@@ -100,10 +126,50 @@ function backup_question_row(array $q): array {
     return $out;
 }
 
-function backup_exam_row(array $exam, array $questions): array {
+function backup_exam_row(array $exam, array $questions, array $assignments, array $attempts, array $answers): array {
     $out = [];
     foreach (BACKUP_EXAM_FIELDS as $f) $out[$f] = array_key_exists($f, $exam) ? $exam[$f] : null;
-    $out['questions'] = array_map('backup_question_row', $questions);
+
+    $out['questions'] = [];
+    $byQuestionId = [];  // questions.id => position in the array above
+    $pos = 0;
+    foreach ($questions as $q) {
+        $out['questions'][] = backup_question_row($q);
+        if (isset($q['id'])) $byQuestionId[(int)$q['id']] = $pos;
+        $pos++;
+    }
+
+    $out['assignments'] = array_map('backup_assignment_row', $assignments);
+
+    $out['attempts'] = [];
+    foreach ($attempts as $a) {
+        $row = backup_attempt_row($a);
+        $row['answers'] = [];
+        foreach ($answers[(int)$a['id']] ?? [] as $an) {
+            // An answer whose question is gone cannot be re-attached. (In
+            // practice impossible: answers cascade-delete with the question.)
+            if (!isset($byQuestionId[(int)($an['question_id'] ?? 0)])) continue;
+            $row['answers'][] = [
+                'question_index' => $byQuestionId[(int)$an['question_id']],
+                'student_answer' => $an['student_answer'] ?? null,
+                'is_correct' => backup_flag($an['is_correct'] ?? 0),
+                'points_earned' => $an['points_earned'] ?? 0,
+            ];
+        }
+        $out['attempts'][] = $row;
+    }
+    return $out;
+}
+
+function backup_assignment_row(array $a): array {
+    $out = [];
+    foreach (BACKUP_ASSIGNMENT_FIELDS as $f) $out[$f] = array_key_exists($f, $a) ? $a[$f] : null;
+    return $out;
+}
+
+function backup_attempt_row(array $a): array {
+    $out = [];
+    foreach (BACKUP_ATTEMPT_FIELDS as $f) $out[$f] = array_key_exists($f, $a) ? $a[$f] : null;
     return $out;
 }
 
@@ -120,9 +186,37 @@ function backup_exam_rows(int $teacherId, ?int $onlyExamId = null): Generator {
     $st = db()->prepare($sql);
     $st->execute($args);
     foreach ($st->fetchAll() as $exam) {
+        $eid = (int)$exam['id'];
+
         $qs = db()->prepare('SELECT * FROM questions WHERE exam_id=? ORDER BY sort_order, id');
-        $qs->execute([(int)$exam['id']]);
-        yield backup_exam_row($exam, $qs->fetchAll());
+        $qs->execute([$eid]);
+        $questions = $qs->fetchAll();
+
+        // Who is assigned (and who alone may retake)
+        $as = db()->prepare('SELECT es.assigned_at, es.allow_retake, u.username, u.fullname, s.name AS section_name'
+            . ' FROM exam_students es JOIN users u ON u.id=es.student_id'
+            . ' LEFT JOIN sections s ON s.id=u.section_id WHERE es.exam_id=? ORDER BY u.username');
+        $as->execute([$eid]);
+        $assignments = $as->fetchAll();
+
+        // Every attempt, in-progress ones included — they are real rows a
+        // student may still be sitting.
+        $at = db()->prepare('SELECT t.id, t.score, t.total, t.percentage, t.started_at, t.submitted_at,'
+            . ' t.needs_grading, t.shuffle_seed, t.tab_violations, t.auto_submitted, t.is_remedial,'
+            . ' u.username, u.fullname, s.name AS section_name'
+            . ' FROM attempts t JOIN users u ON u.id=t.student_id'
+            . ' LEFT JOIN sections s ON s.id=u.section_id WHERE t.exam_id=? ORDER BY t.id');
+        $at->execute([$eid]);
+        $attempts = $at->fetchAll();
+
+        // Their answers, grouped by attempt (two queries instead of N)
+        $an = db()->prepare('SELECT a.attempt_id, a.question_id, a.student_answer, a.is_correct, a.points_earned'
+            . ' FROM answers a JOIN attempts t ON t.id=a.attempt_id WHERE t.exam_id=? ORDER BY a.id');
+        $an->execute([$eid]);
+        $byAttempt = [];
+        foreach ($an->fetchAll() as $row) $byAttempt[(int)$row['attempt_id']][] = $row;
+
+        yield backup_exam_row($exam, $questions, $assignments, $attempts, $byAttempt);
     }
 }
 
@@ -213,7 +307,9 @@ function backup_normalise_question(array $q, array &$stats): array {
 // Returns [error|null, normalised exams[], stats[]]; the error string is
 // safe to show a teacher verbatim.
 function backup_parse(string $json): array {
-    $stats = ['exams' => 0, 'questions' => 0, 'dropped_images' => 0];
+    $stats = ['exams' => 0, 'questions' => 0, 'dropped_images' => 0,
+        'assignments' => 0, 'results' => 0, 'skipped_attempts' => 0,
+        'skipped_assignments' => 0, 'skipped_answers' => 0];
     $fail = function (string $msg) use ($stats) {
         return [$msg, [], $stats];
     };
@@ -242,8 +338,15 @@ function backup_parse(string $json): array {
         $title = backup_cap($ex['title'] ?? null, 200);
         if (trim($title) === '') return $fail("The backup file is malformed: exam #$n has no title.");
 
+        // A container that IS present must be a JSON array. Absent is fine —
+        // v1 files carry no results at all.
+        foreach (['questions', 'assignments', 'attempts'] as $k) {
+            if (isset($ex[$k]) && !is_array($ex[$k])) {
+                return $fail("The backup file is malformed (exam #$n: \"$k\" is not a list).");
+            }
+        }
+
         $qs = $ex['questions'] ?? [];
-        if (!is_array($qs)) $qs = [];
         if ($stats['questions'] + count($qs) > BACKUP_MAX_QUESTIONS) {
             return $fail('That backup has too many questions (limit ' . BACKUP_MAX_QUESTIONS . ').');
         }
@@ -259,6 +362,79 @@ function backup_parse(string $json): array {
             }
             $questions[] = $nq;
             $stats['questions']++;
+        }
+
+        // --- assigned students ---
+        $assignments = [];
+        foreach (array_values($ex['assignments'] ?? []) as $a) {
+            if (!is_array($a)) {
+                return $fail("The backup file is malformed (an assignment of \"$title\").");
+            }
+            $uname = backup_cap($a['username'] ?? null, 60);
+            if (trim($uname) === '') { $stats['skipped_assignments']++; continue; }
+            $assignments[] = [
+                'username' => $uname,
+                'fullname' => backup_cap($a['fullname'] ?? null, 150),
+                'section_name' => backup_blank_to_null($a['section_name'] ?? null, 100),
+                // assigned_at is NOT NULL in the schema: a missing or corrupt
+                // value would abort the whole restore, so it falls back to now.
+                'assigned_at' => backup_time($a['assigned_at'] ?? null) ?? date('Y-m-d H:i:s'),
+                'allow_retake' => backup_flag($a['allow_retake'] ?? 0),
+            ];
+            $stats['assignments']++;
+        }
+
+        // --- attempts and the answers inside them ---
+        $attempts = [];
+        foreach (array_values($ex['attempts'] ?? []) as $k => $att) {
+            if (!is_array($att)) {
+                return $fail("The backup file is malformed (attempt #" . ($k + 1) . " of \"$title\").");
+            }
+            if (isset($att['answers']) && !is_array($att['answers'])) {
+                return $fail("The backup file is malformed (attempt #" . ($k + 1) . " of \"$title\": \"answers\" is not a list).");
+            }
+            $uname = backup_cap($att['username'] ?? null, 60);
+            // Without a username the result can never be re-attached to a
+            // student, so it is dropped and counted rather than guessed at.
+            if (trim($uname) === '') { $stats['skipped_attempts']++; continue; }
+
+            $answers = [];
+            foreach (array_values($att['answers'] ?? []) as $ans) {
+                if (!is_array($ans)) { $stats['skipped_answers']++; continue; }
+                $idx = $ans['question_index'] ?? null;
+                if (!is_numeric($idx) || (int)$idx < 0 || (int)$idx >= count($questions)) {
+                    $stats['skipped_answers']++;
+                    continue;
+                }
+                $sa = $ans['student_answer'] ?? null;
+                $answers[] = [
+                    'question_index' => (int)$idx,
+                    'student_answer' => $sa === null ? null : backup_cap($sa, 60000, 65000),
+                    'is_correct' => backup_flag($ans['is_correct'] ?? 0),
+                    'points_earned' => is_numeric($ans['points_earned'] ?? null) ? (float)$ans['points_earned'] : 0.0,
+                ];
+            }
+
+            $attempts[] = [
+                'username' => $uname,
+                'fullname' => backup_cap($att['fullname'] ?? null, 150),
+                'section_name' => backup_blank_to_null($att['section_name'] ?? null, 100),
+                'score' => is_numeric($att['score'] ?? null) ? (float)$att['score'] : 0.0,
+                'total' => is_numeric($att['total'] ?? null) ? (float)$att['total'] : 0.0,
+                'percentage' => is_numeric($att['percentage'] ?? null) ? (float)$att['percentage'] : 0.0,
+                // started_at is NOT NULL: prefer it, then the submit time,
+                // then now — a bad timestamp must not sink the whole file.
+                'started_at' => backup_time($att['started_at'] ?? null)
+                    ?? backup_time($att['submitted_at'] ?? null) ?? date('Y-m-d H:i:s'),
+                'submitted_at' => backup_time($att['submitted_at'] ?? null),
+                'needs_grading' => backup_flag($att['needs_grading'] ?? 0),
+                'shuffle_seed' => is_numeric($att['shuffle_seed'] ?? null) ? (int)$att['shuffle_seed'] : null,
+                'tab_violations' => is_numeric($att['tab_violations'] ?? null) ? max(0, (int)$att['tab_violations']) : 0,
+                'auto_submitted' => backup_flag($att['auto_submitted'] ?? 0),
+                'is_remedial' => backup_flag($att['is_remedial'] ?? 0),
+                'answers' => $answers,
+            ];
+            $stats['results']++;
         }
 
         $exams[] = [
@@ -277,6 +453,8 @@ function backup_parse(string $json): array {
             'shuffle_questions' => backup_flag($ex['shuffle_questions'] ?? 0),
             'allow_retake' => backup_flag($ex['allow_retake'] ?? 0),
             'questions' => $questions,
+            'assignments' => $assignments,
+            'attempts' => $attempts,
         ];
         $stats['exams']++;
     }
@@ -294,10 +472,15 @@ function backup_section_map(int $teacherId): array {
     return $map;
 }
 
-// INSERT every exam from the file as a new draft owned by $teacherId.
-// Never UPDATEs or DELETEs anything — that is the whole safety story.
+// INSERT every exam from the file as a new draft owned by $teacherId, along
+// with its assignments and results. Never UPDATEs or DELETEs anything — that
+// is the whole safety story. Results are re-attached by looking the student
+// up by username and the question up by its position in the imported exam;
+// a student who does not exist here is skipped and counted, never invented.
 function backup_import(array $exams, int $teacherId, array $sectionMap): array {
-    $out = ['exams' => 0, 'questions' => 0, 'no_section' => 0, 'error' => null];
+    $out = ['exams' => 0, 'questions' => 0, 'assignments' => 0, 'results' => 0,
+        'no_section' => 0, 'missing_students' => 0, 'skipped_assignments' => 0,
+        'skipped_attempts' => 0, 'skipped_answers' => 0, 'error' => null];
     if ($exams === []) {
         $out['error'] = 'The backup contains no exams.';
         return $out;
@@ -306,6 +489,17 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
     $pdo = db();
     try {
         $pdo->beginTransaction();
+
+        // username => id for every student account on this server. One query
+        // for the whole restore instead of one per attempt.
+        $students = [];
+        $stu = $pdo->prepare("SELECT id, username FROM users WHERE role='student'");
+        $stu->execute();
+        foreach ($stu->fetchAll() as $r) {
+            $students[mb_strtolower((string)$r['username'])] = (int)$r['id'];
+        }
+        $missing = [];
+
         $examSql = 'INSERT INTO exams (title, description, teacher_id, section_id, time_limit_minutes,'
             . ' passing_percent, status, shuffle_questions, allow_retake) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)';
         // Postgres can't use lastInsertId() for a plain INSERT (the sequence
@@ -316,11 +510,22 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
         $wantId = db_driver() === 'pgsql';
         if ($wantId) $examSql .= ' RETURNING id';
         $examIns = $pdo->prepare($examSql);
-        $qIns = $pdo->prepare(
-            'INSERT INTO questions (exam_id, question_text, qtype, option_a, option_b, option_c, option_d,'
+
+        $qSql = 'INSERT INTO questions (exam_id, question_text, qtype, option_a, option_b, option_c, option_d,'
             . ' steps_data, question_image, option_a_image, option_b_image, option_c_image, option_d_image,'
-            . ' correct_answer, points, sort_order) VALUES (' . implode(', ', array_fill(0, 16, '?')) . ')'
-        );
+            . ' correct_answer, points, sort_order) VALUES (' . implode(', ', array_fill(0, 16, '?')) . ')';
+        $attSql = 'INSERT INTO attempts (exam_id, student_id, score, total, percentage, started_at, submitted_at,'
+            . ' needs_grading, shuffle_seed, tab_violations, auto_submitted, is_remedial) VALUES ('
+            . implode(', ', array_fill(0, 12, '?')) . ')';
+        // The ids of questions and attempts are needed straight away (answers
+        // point at both), so both statements are written to hand them back.
+        if ($wantId) { $qSql .= ' RETURNING id'; $attSql .= ' RETURNING id'; }
+        $qIns = $pdo->prepare($qSql);
+        $attIns = $pdo->prepare($attSql);
+        $asgIns = $pdo->prepare('INSERT INTO exam_students (exam_id, student_id, assigned_at, allow_retake)'
+            . ' VALUES (?, ?, ?, ?)');
+        $ansIns = $pdo->prepare('INSERT INTO answers (attempt_id, question_id, student_answer, is_correct, points_earned)'
+            . ' VALUES (?, ?, ?, ?, ?)');
 
         foreach ($exams as $ex) {
             $sectionId = null;
@@ -338,6 +543,9 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
             $examId = $wantId ? (int)$examIns->fetchColumn() : (int)$pdo->lastInsertId();
             $out['exams']++;
 
+            // Questions first, in file order: answers are attached by the
+            // position each question occupies in that same order.
+            $questionIds = [];
             foreach ($ex['questions'] as $q) {
                 $qIns->execute([
                     $examId, $q['question_text'], $q['qtype'],
@@ -347,13 +555,61 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
                     $q['option_c_image'], $q['option_d_image'],
                     $q['correct_answer'], $q['points'], $q['sort_order'],
                 ]);
+                $questionIds[] = $wantId ? (int)$qIns->fetchColumn() : (int)$pdo->lastInsertId();
                 $out['questions']++;
             }
+
+            // Assigned students. exam_students has a (exam_id, student_id)
+            // primary key, so a repeated row is dropped rather than left to
+            // abort the transaction.
+            $seenAsg = [];
+            foreach ($ex['assignments'] as $a) {
+                $key = mb_strtolower($a['username']);
+                if (!isset($students[$key])) {
+                    $missing[$key] = true;
+                    $out['skipped_assignments']++;
+                    continue;
+                }
+                $sid = $students[$key];
+                if (isset($seenAsg[$sid])) continue;
+                $seenAsg[$sid] = true;
+                $asgIns->execute([$examId, $sid, $a['assigned_at'], $a['allow_retake']]);
+                $out['assignments']++;
+            }
+
+            // Attempts, each followed by its answers.
+            foreach ($ex['attempts'] as $att) {
+                $key = mb_strtolower($att['username']);
+                if (!isset($students[$key])) {
+                    $missing[$key] = true;
+                    $out['skipped_attempts']++;
+                    continue;
+                }
+                $attIns->execute([
+                    $examId, $students[$key],
+                    $att['score'], $att['total'], $att['percentage'],
+                    $att['started_at'], $att['submitted_at'],
+                    $att['needs_grading'], $att['shuffle_seed'],
+                    $att['tab_violations'], $att['auto_submitted'], $att['is_remedial'],
+                ]);
+                $attemptId = $wantId ? (int)$attIns->fetchColumn() : (int)$pdo->lastInsertId();
+                $out['results']++;
+
+                foreach ($att['answers'] as $an) {
+                    $qid = $questionIds[$an['question_index']] ?? null;
+                    if ($qid === null) { $out['skipped_answers']++; continue; }
+                    $ansIns->execute([$attemptId, $qid, $an['student_answer'], $an['is_correct'], $an['points_earned']]);
+                }
+            }
         }
+
+        $out['missing_students'] = count($missing);
         $pdo->commit();
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
-        $out = ['exams' => 0, 'questions' => 0, 'no_section' => 0,
+        $out = ['exams' => 0, 'questions' => 0, 'assignments' => 0, 'results' => 0,
+            'no_section' => 0, 'missing_students' => 0, 'skipped_assignments' => 0,
+            'skipped_attempts' => 0, 'skipped_answers' => 0,
             'error' => 'Import failed and nothing was saved: ' . $e->getMessage()];
     }
     return $out;
