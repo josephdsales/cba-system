@@ -48,9 +48,11 @@ const BACKUP_QTYPES = ['mcq', 'truefalse', 'identification', 'essay', 'arranging
 // Columns carried in the file. Everything else (id, teacher_id, exam_id,
 // subject_id, created_at) is local to one database — ids from another server
 // are meaningless here, so they are deliberately left out (the subject travels
-// by name as subject_name instead).
-const BACKUP_EXAM_FIELDS = ['title', 'description', 'section_name', 'subject_name', 'time_limit_minutes',
-    'passing_percent', 'status', 'shuffle_questions', 'allow_retake'];
+// by name as subject_name instead, the owner as teacher_username).
+// teacher_username is an ADDITIVE nullable key: files from before it existed
+// simply lack it and old readers ignore it, so no version bump is needed.
+const BACKUP_EXAM_FIELDS = ['title', 'description', 'section_name', 'subject_name', 'teacher_username',
+    'time_limit_minutes', 'passing_percent', 'status', 'shuffle_questions', 'allow_retake'];
 const BACKUP_QUESTION_FIELDS = ['question_text', 'qtype', 'option_a', 'option_b', 'option_c',
     'option_d', 'steps_data', 'question_image', 'option_a_image', 'option_b_image',
     'option_c_image', 'option_d_image', 'correct_answer', 'points', 'sort_order'];
@@ -211,17 +213,24 @@ function backup_attempt_row(array $a): array {
 
 // One extra query per exam for its questions rather than a single big JOIN:
 // memory stays flat even for a teacher with hundreds of image-heavy exams.
-function backup_exam_rows(int $teacherId, ?int $onlyExamId = null): Generator {
+// $teacherId = null streams EVERY teacher's exams (admin "backup all");
+// teachers always pass their own id, so they can only export their own work.
+function backup_exam_rows(?int $teacherId, ?int $onlyExamId = null): Generator {
     ensure_subjects();   // subjects table must exist before the JOIN below
-    $sql = 'SELECT e.*, s.name AS section_name, sub.name AS subject_name'
-        . ' FROM exams e LEFT JOIN sections s ON s.id=e.section_id'
-        . ' LEFT JOIN subjects sub ON sub.id=e.subject_id WHERE e.teacher_id=?';
-    $args = [$teacherId];
-    if ($onlyExamId !== null) {
-        $sql .= ' AND e.id=?';
-        $args[] = $onlyExamId;
-    }
-    $sql .= ' ORDER BY e.id';
+    // The owner travels by username so an admin restore can put each exam
+    // back where it came from (teacher_id itself stays out of the file).
+    $sql = 'SELECT e.*, s.name AS section_name, sub.name AS subject_name, u.username AS teacher_username'
+        . ' FROM exams e JOIN users u ON u.id=e.teacher_id'
+        . ' LEFT JOIN sections s ON s.id=e.section_id'
+        . ' LEFT JOIN subjects sub ON sub.id=e.subject_id';
+    $where = [];
+    $args = [];
+    if ($teacherId !== null) { $where[] = 'e.teacher_id=?'; $args[] = $teacherId; }
+    if ($onlyExamId !== null) { $where[] = 'e.id=?'; $args[] = $onlyExamId; }
+    if ($where !== []) $sql .= ' WHERE ' . implode(' AND ', $where);
+    // An all-teachers backup reads grouped by owner so the file stays in
+    // order; a single teacher's backup keeps its original by-id order.
+    $sql .= $teacherId === null ? ' ORDER BY e.teacher_id, e.id' : ' ORDER BY e.id';
     $st = db()->prepare($sql);
     $st->execute($args);
     foreach ($st->fetchAll() as $exam) {
@@ -261,8 +270,10 @@ function backup_exam_rows(int $teacherId, ?int $onlyExamId = null): Generator {
 
 // Stream the file straight to the browser, one exam at a time, so a backup
 // with hundreds of images never has to fit in memory at once.
+// $teacherId = null exports every teacher (admin only — callers decide who
+// may pass null); $who is the name in the header/filename.
 // The caller exits after this returns.
-function backup_stream(int $teacherId, string $who, ?int $onlyExamId = null, ?string $title = null): void {
+function backup_stream(?int $teacherId, string $who, ?int $onlyExamId = null, ?string $title = null): void {
     $flags = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
     header('Content-Type: application/json; charset=utf-8');
     header('Content-Disposition: attachment; filename="' . backup_filename($who, $title, date('Y-m-d')) . '"');
@@ -488,6 +499,11 @@ function backup_parse(string $json): array {
             'description' => backup_blank_to_null($ex['description'] ?? null, 60000, 65000),
             'section_name' => backup_blank_to_null($ex['section_name'] ?? null, 100),
             'subject_name' => backup_blank_to_null($ex['subject_name'] ?? null, 100),
+            // Owner recorded by the exporting server. Only an ADMIN restore
+            // reattaches by it (see backup_import) — a teacher import always
+            // owns what it imports, so this is inert there. Absent in old
+            // files, which then restore under the importing account.
+            'teacher_username' => backup_blank_to_null($ex['teacher_username'] ?? null, 60),
             'time_limit_minutes' => is_numeric($ex['time_limit_minutes'] ?? null)
                 ? max(1, min(10080, (int)$ex['time_limit_minutes'])) : 60,
             // Always a float: min()/max() would hand back an int when the
@@ -519,6 +535,29 @@ function backup_section_map(int $teacherId): array {
     return $map;
 }
 
+// name => id for EVERY section — the admin's restore has no visibility
+// filter (a teacher's goes through visible_sections() above).
+function backup_section_map_all(): array {
+    $map = [];
+    foreach (db()->query('SELECT id, name FROM sections')->fetchAll() as $s) {
+        $map[mb_strtolower((string)$s['name'])] = (int)$s['id'];
+    }
+    return $map;
+}
+
+// username => id for every TEACHER account: an admin restore uses this to
+// put each exam back under the teacher named in the file. Non-teachers are
+// deliberately absent — an exam can only be owned by a teacher, so a file
+// naming a student (or nobody) simply falls back to the importing account.
+function backup_teacher_map(): array {
+    $map = [];
+    $st = db()->query("SELECT id, username FROM users WHERE role='teacher'");
+    foreach ($st->fetchAll() as $r) {
+        $map[mb_strtolower((string)$r['username'])] = (int)$r['id'];
+    }
+    return $map;
+}
+
 // name => id for every subject the admin has created. Keys are lower-cased so
 // a name still matches across MySQL/Postgres collations. Missing subjects are
 // created by the import itself (see backup_subject_map usage below), so this
@@ -538,9 +577,15 @@ function backup_subject_map(): array {
 // is the whole safety story. Results are re-attached by looking the student
 // up by username and the question up by its position in the imported exam;
 // a student who does not exist here is skipped and counted, never invented.
-function backup_import(array $exams, int $teacherId, array $sectionMap): array {
+//
+// $teacherMap (username => id of teacher accounts) is the ADMIN restore's
+// reattachment rule: when given, an exam whose file names a teacher that
+// exists here is restored under THAT teacher, and counted as 'reassigned'.
+// Teachers pass null — they always own what they import, so a file can never
+// plant exams in somebody else's list.
+function backup_import(array $exams, int $teacherId, array $sectionMap, ?array $teacherMap = null): array {
     $out = ['exams' => 0, 'questions' => 0, 'assignments' => 0, 'results' => 0,
-        'no_section' => 0, 'subjects_created' => 0, 'missing_students' => 0,
+        'no_section' => 0, 'subjects_created' => 0, 'reassigned' => 0, 'missing_students' => 0,
         'skipped_assignments' => 0, 'skipped_attempts' => 0, 'skipped_answers' => 0,
         'error' => null];
     if ($exams === []) {
@@ -579,8 +624,8 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
         if ($wantId) $examSql .= ' RETURNING id';
         $examIns = $pdo->prepare($examSql);
 
-        // A subject missing here is created (name only, importing teacher as
-        // owner) so the restored exam keeps its label instead of Unspecified.
+        // A subject missing here is created (name only, credited to the
+        // restored exam's owner) so it keeps its label instead of Unspecified.
         $subSql = 'INSERT INTO subjects (name, description, created_by) VALUES (?, ?, ?)';
         if ($wantId) $subSql .= ' RETURNING id';
         $subIns = $pdo->prepare($subSql);
@@ -602,6 +647,18 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
             . ' VALUES (?, ?, ?, ?, ?)');
 
         foreach ($exams as $ex) {
+            // Owner of the restored exam: by default the account doing the
+            // import. An admin restore reattaches to the teacher named in
+            // the file when that account exists here; unknown name (or a
+            // teacher import, which passes no map) keeps the default.
+            $owner = $teacherId;
+            if ($teacherMap !== null && $ex['teacher_username'] !== null) {
+                $tkey = mb_strtolower($ex['teacher_username']);
+                if (isset($teacherMap[$tkey])) {
+                    $owner = $teacherMap[$tkey];
+                    $out['reassigned']++;
+                }
+            }
             $sectionId = null;
             if ($ex['section_name'] !== null) {
                 $key = mb_strtolower($ex['section_name']);
@@ -619,7 +676,7 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
                     if (isset($subjects[$skey])) {
                         $subjectId = $subjects[$skey];
                     } else {
-                        $subIns->execute([$sname, null, $teacherId]);
+                        $subIns->execute([$sname, null, $owner]);
                         $subjectId = $wantId ? (int)$subIns->fetchColumn() : (int)$pdo->lastInsertId();
                         $subjects[$skey] = $subjectId;
                         $out['subjects_created']++;
@@ -627,7 +684,7 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
                 }
             }
             $examIns->execute([
-                $ex['title'], $ex['description'], $teacherId, $sectionId, $subjectId,
+                $ex['title'], $ex['description'], $owner, $sectionId, $subjectId,
                 $ex['time_limit_minutes'], $ex['passing_percent'],
                 'draft', // always: a restore must never publish to students
                 $ex['shuffle_questions'], $ex['allow_retake'],
@@ -703,7 +760,7 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
         // server log for the operator, show the teacher a safe summary.
         error_log('[backup import] ' . $e->getMessage());
         $out = ['exams' => 0, 'questions' => 0, 'assignments' => 0, 'results' => 0,
-            'no_section' => 0, 'subjects_created' => 0, 'missing_students' => 0,
+            'no_section' => 0, 'subjects_created' => 0, 'reassigned' => 0, 'missing_students' => 0,
             'skipped_assignments' => 0, 'skipped_attempts' => 0, 'skipped_answers' => 0,
             'error' => 'Import failed and nothing was saved. Details were written to the server log.'];
     }

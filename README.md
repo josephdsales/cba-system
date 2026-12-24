@@ -11,7 +11,7 @@ Mobile-friendly online exam system: **PHP + MySQL**. Upload to any web host, ope
   - **Import exam from Word (.docx)** — see format below
   - **Add / edit / delete own sections** (teacher-created sections are visible only to that teacher)
   - **Images in questions & choices** — attach a picture to the question stem **and/or to each A–D option** (diagrams, charts, photos, screenshots). JPEG / PNG / GIF / WebP up to 8 MB each, automatically compressed to fit 2 MB. Students see them while taking the exam, in their review, and in the PDF downloads.
-  - **Backup & restore** — download all of your exams (questions, answer keys, points, images **and that exam's results**: who was assigned, every attempt and every answer) as one `.json` file, or a single exam, and import it back later. Importing always adds **new draft copies**; nothing existing is ever changed. See below.
+  - **Backup & restore** — download all of your exams (questions, answer keys, points, images **and that exam's results**: who was assigned, every attempt and every answer) as one `.json` file, or a single exam, and import it back later. Importing always adds **new draft copies**; nothing existing is ever changed. Admins can do the same for any one teacher — or for **every teacher at once** — from the Teachers page. See below.
 - **Admin & sections**: admin sees all sections and can **assign a section to a specific teacher** (or leave it shared). Assigned sections are read-only for the teacher.
   - Add / edit / delete questions (MCQ, True/False, Identification, **Essay**)
   - View results per exam + question analysis + **grade essays** (pending list with counts)
@@ -130,6 +130,8 @@ Teacher → Exams has three backup controls in the toolbar, plus a **Backup** li
 - **Backup** (exam row) — the same, for just that one exam.
 - **Import backup** — upload a `.json` file made by either button.
 
+**Admins get the same controls on the Teachers page:** every teacher row has its own **Backup** link (that teacher's exams only), the toolbar has **⬇ Backup all teachers** (one `.json` with every teacher's exams, each recording its owner as `teacher_username`) and **Import backup**. An admin restore matches sections against the **full** section list and puts each exam back under the teacher named in the file — an exam whose teacher is unknown here lands under the importing admin's account, and the confirmation says how many. `teacher_username` is an additive key: files from before it existed import fine (they restore under the importing account), and a *teacher* importing a file always owns what it imports, so no one can plant exams in another teacher's list.
+
 How it behaves:
 
 - **Results travel with the file, always.** Each attempt carries the student's **username** and each answer points at a question by its **position** in the exam — never by a database id — so a file can be restored on another server or another account. On import, a result or assignment whose student does not exist on this server is **skipped and counted**; accounts are never invented. Create the student first, then re-import, to attach those results.
@@ -141,7 +143,7 @@ How it behaves:
 - Imports run inside a transaction: if anything fails halfway, **nothing** is saved.
 - Limits: 40 MB per file, 500 exams and 10 000 questions per import. A large semester with many image-heavy exams can reach that — use the per-exam **Backup** link when it does. The server's PHP `upload_max_filesize` must allow at least 40 MB for the upload to reach the app (the Docker image sets it to 48 M); if it is lower, PHP rejects the file before the system can see it.
 
-A backup covers one teacher's exams and their results — student accounts, sections and global settings live in the database and are covered by the usual database backup, not by this file.
+A backup covers the exams of one teacher — or, from the Teachers page, of every teacher — and their results; student accounts, sections and global settings live in the database and are covered by the usual database backup, not by this file.
 
 ## Word download (.docx) for results
 
