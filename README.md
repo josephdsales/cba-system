@@ -178,6 +178,17 @@ Both base-14 fonts now declare `/Encoding /WinAnsiEncoding`, which is exactly th
 
 The parsing and validation live in `includes/student_import.php` with no database and no HTML, so they can be tested on their own; the rest of the flow (upload, session preview, transaction, flash messages) is exercised against the real page over HTTP.
 
+## Subjects
+
+**Admin → Subjects** manages the list of subjects (Mathematics, Filipino, …). A subject belongs to the **exam**, not to the teacher — a teacher who handles two subjects in one section simply tags each exam accordingly, so no teacher profile or section-teacher redesign is involved.
+
+- **Tagging.** The exam create/edit form has a **Subject** dropdown next to Section. Exams that predate the feature show **Unspecified** and can be retagged at any time by editing them.
+- **Filtering.** The teacher's exam list, the student's exam list and **My Scores** all have a subject filter (All subjects / Unspecified / one subject), each with a Subject column beside the title.
+- **Downloads follow the filter.** *⬇ Download All Results (PDF)* carries the selected subject (`student_scores_download.php?subject_id=N`), so the PDF holds exactly the rows on screen, with a **SUBJECT** column. The single-result download (`student_download.php`, PDF or Word) prints `Subject: …` under the title whenever the exam has one — the browser-print slip on the review page shows the same line.
+- **Deleting is guarded.** A subject still used by exams cannot be deleted (the message says how many), so no exam silently loses its tag; retag those exams first.
+- **No manual migration.** The `subjects` table and `exams.subject_id` are created idempotently by `ensure_subjects()` in `includes/schema.php` on first use, and by the schema files on a fresh install.
+- **Backup:** a restored exam comes back as *Unspecified* — backups store the subject id, which means nothing on another server. Retag after a restore.
+
 ## Files
 
 | File | Purpose |
@@ -185,7 +196,7 @@ The parsing and validation live in `includes/student_import.php` with no databas
 | `index.php` / `register.php` / `dashboard.php` / `logout.php` | Auth + routing |
 | `install.php` | One-time setup (delete after use) |
 | `uppercase_names.php` | Legacy redirect → Admin → Settings (safe to delete) |
-| `admin_teachers.php` / `admin_students.php` / `admin_sections.php` / `admin_reports.php` / `admin_settings.php` | Admin panel |
+| `admin_teachers.php` / `admin_students.php` / `admin_sections.php` / `admin_subjects.php` / `admin_reports.php` / `admin_settings.php` | Admin panel |
 | `teacher_exams.php` / `teacher_questions.php` / `teacher_import.php` / `teacher_results.php` / `teacher_student_results.php` / `teacher_sections.php` / `teacher_password.php` | Teacher panel |
 | `student_exams.php` / `student_take.php` / `student_scores.php` / `student_password.php` | Student panel |
 | `sections_manage.php` | Shared sections logic (admin + teacher) |

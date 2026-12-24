@@ -18,6 +18,16 @@ CREATE TABLE IF NOT EXISTS sections (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 
+-- Subjects (e.g. Mathematics, Filipino) — admin-managed, tagged on each exam.
+-- An exam with subject_id NULL shows as "Unspecified".
+CREATE TABLE IF NOT EXISTS subjects (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(100) NOT NULL UNIQUE,
+  description VARCHAR(255) NULL,
+  created_by INT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
 -- Users: admin / teacher / student in one table
 CREATE TABLE IF NOT EXISTS users (
   id INT AUTO_INCREMENT PRIMARY KEY,
@@ -42,6 +52,7 @@ CREATE TABLE IF NOT EXISTS exams (
   description TEXT NULL,
   teacher_id INT NOT NULL,
   section_id INT NULL COMMENT 'NULL = open to all sections',
+  subject_id INT NULL COMMENT 'NULL = Unspecified',
   time_limit_minutes INT NOT NULL DEFAULT 60,
   passing_percent DECIMAL(5,2) NOT NULL DEFAULT 50.00,
   status ENUM('draft','published','closed') NOT NULL DEFAULT 'draft',
@@ -51,7 +62,9 @@ CREATE TABLE IF NOT EXISTS exams (
   CONSTRAINT fk_exams_teacher FOREIGN KEY (teacher_id)
     REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT fk_exams_section FOREIGN KEY (section_id)
-    REFERENCES sections(id) ON DELETE SET NULL
+    REFERENCES sections(id) ON DELETE SET NULL,
+  CONSTRAINT fk_exams_subject FOREIGN KEY (subject_id)
+    REFERENCES subjects(id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
 
 -- Per-student exam assignment (for remedial, make-up, accommodations)

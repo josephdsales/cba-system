@@ -10,8 +10,11 @@ ensure_question_images();   // backup reads/writes the question image columns
 ensure_anti_cheat();
 if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
 ensure_per_student_retake();
+ensure_subjects();
 
 $sections = visible_sections((int)$user['id']);
+$subjects = db()->query('SELECT id, name FROM subjects ORDER BY LOWER(name)')->fetchAll();
+$subject_ids = array_map('intval', array_column($subjects, 'id'));
 $show_new = isset($_GET['action']) && $_GET['action'] === 'new';
 $edit = null;
 if (isset($_GET['edit'])) {
@@ -35,6 +38,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $title = trim($_POST['title'] ?? '');
         $desc = trim($_POST['description'] ?? '');
         $sec = (int)($_POST['section_id'] ?? 0);
+        $subj = (int)($_POST['subject_id'] ?? 0);
         $limit = max(1, (int)($_POST['time_limit_minutes'] ?? 60));
         $pass = min(100, max(0, (float)($_POST['passing_percent'] ?? 50)));
         $status = in_array($_POST['status'] ?? '', ['draft','published','closed'], true) ? $_POST['status'] : 'draft';
@@ -47,16 +51,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             set_flash('You can only assign exams to sections assigned to you.');
             header('Location: teacher_exams.php'); exit;
         }
+        // Subjects come from the dropdown; an id that is not on the list is
+        // ignored rather than written (it would trip the foreign key).
+        if ($subj !== 0 && !in_array($subj, $subject_ids, true)) $subj = 0;
         
         if ($title === '') set_flash('Exam title is required.');
         else {
             if ($id > 0) {
-                $st = db()->prepare('UPDATE exams SET title=?, description=?, section_id=?, time_limit_minutes=?, passing_percent=?, status=?, shuffle_questions=?, allow_retake=? WHERE id=? AND teacher_id=?');
-                $st->execute([$title, $desc ?: null, $sec ?: null, $limit, $pass, $status, $shuffle, $retake, $id, $user['id']]);
+                $st = db()->prepare('UPDATE exams SET title=?, description=?, section_id=?, subject_id=?, time_limit_minutes=?, passing_percent=?, status=?, shuffle_questions=?, allow_retake=? WHERE id=? AND teacher_id=?');
+                $st->execute([$title, $desc ?: null, $sec ?: null, $subj ?: null, $limit, $pass, $status, $shuffle, $retake, $id, $user['id']]);
                 set_flash('Exam updated.');
             } else {
-                $st = db()->prepare('INSERT INTO exams (title, description, teacher_id, section_id, time_limit_minutes, passing_percent, status, shuffle_questions, allow_retake) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-                $st->execute([$title, $desc ?: null, $user['id'], $sec ?: null, $limit, $pass, $status, $shuffle, $retake]);
+                $st = db()->prepare('INSERT INTO exams (title, description, teacher_id, section_id, subject_id, time_limit_minutes, passing_percent, status, shuffle_questions, allow_retake) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+                $st->execute([$title, $desc ?: null, $user['id'], $sec ?: null, $subj ?: null, $limit, $pass, $status, $shuffle, $retake]);
                 $id = (int)db()->lastInsertId();
                 set_flash('Exam created. Now add questions.');
                 header("Location: teacher_questions.php?exam_id=$id"); exit;
@@ -128,10 +135,25 @@ if (isset($_GET['backup'])) {
     exit;
 }
 
-$st = db()->prepare("SELECT e.*, s.name AS section_name, (SELECT COUNT(*) FROM questions q WHERE q.exam_id=e.id) AS qcount,
+// Subject filter: 0 = all subjects, -1 = Unspecified (no subject tagged),
+// >0 = that one subject. Kept server-side so the list and the printed/filtered
+// view can never disagree about which exams are shown.
+$subFilter = (int)($_GET['subject_id'] ?? 0);
+$sql = "SELECT e.*, s.name AS section_name, sub.name AS subject_name,
+    (SELECT COUNT(*) FROM questions q WHERE q.exam_id=e.id) AS qcount,
     (SELECT COUNT(DISTINCT a.student_id) FROM attempts a WHERE a.exam_id=e.id AND a.submitted_at IS NOT NULL) AS takers
-    FROM exams e LEFT JOIN sections s ON s.id=e.section_id WHERE e.teacher_id=? ORDER BY e.created_at DESC");
-$st->execute([$user['id']]);
+    FROM exams e LEFT JOIN sections s ON s.id=e.section_id LEFT JOIN subjects sub ON sub.id=e.subject_id
+    WHERE e.teacher_id=?";
+$params = [$user['id']];
+if ($subFilter === -1) {
+    $sql .= ' AND e.subject_id IS NULL';
+} elseif ($subFilter > 0) {
+    $sql .= ' AND e.subject_id=?';
+    $params[] = $subFilter;
+}
+$sql .= ' ORDER BY e.created_at DESC';
+$st = db()->prepare($sql);
+$st->execute($params);
 $exams = $st->fetchAll();
 $title = 'My Exams';
 include __DIR__ . '/includes/header.php';
@@ -149,6 +171,10 @@ include __DIR__ . '/includes/header.php';
       <div><label>Section (blank = all sections)</label><select name="section_id">
         <option value="0">All sections</option>
         <?php foreach ($sections as $s): ?><option value="<?= $s['id'] ?>" <?= (($edit['section_id'] ?? 0) == $s['id']) ? 'selected' : '' ?>><?= e($s['name']) ?></option><?php endforeach; ?>
+      </select></div>
+      <div><label>Subject (admin's list)</label><select name="subject_id">
+        <option value="0">Unspecified</option>
+        <?php foreach ($subjects as $sub): ?><option value="<?= $sub['id'] ?>" <?= ((int)($edit['subject_id'] ?? 0) === (int)$sub['id']) ? 'selected' : '' ?>><?= e($sub['name']) ?></option><?php endforeach; ?>
       </select></div>
       <div><label>Time limit (minutes)</label><input type="number" name="time_limit_minutes" min="1" value="<?= e($edit['time_limit_minutes'] ?? 60) ?>"></div>
       <div><label>Passing %</label><input type="number" name="passing_percent" min="0" max="100" step="0.01" value="<?= e($edit['passing_percent'] ?? 50) ?>"></div>
@@ -172,17 +198,26 @@ include __DIR__ . '/includes/header.php';
     <input type="file" name="backup_file" accept=".json,application/json" required title="A .json file exported from this page">
     <button class="btn ghost" type="submit" title="Adds every exam in the file as NEW drafts — nothing already here is changed">Import backup</button>
   </form>
-  <input type="text" id="exam-search" placeholder="Search exams (title, section, status)..." style="flex:1;min-width:200px" autocomplete="off">
+  <input type="text" id="exam-search" placeholder="Search exams (title, section, subject, status)..." style="flex:1;min-width:200px" autocomplete="off">
+  <form method="get" style="display:flex;gap:6px;align-items:center;margin:0" title="Show only exams in one subject">
+    <select name="subject_id">
+      <option value="0">All subjects</option>
+      <option value="-1" <?= $subFilter === -1 ? 'selected' : '' ?>>Unspecified</option>
+      <?php foreach ($subjects as $sub): ?><option value="<?= $sub['id'] ?>" <?= $subFilter === (int)$sub['id'] ? 'selected' : '' ?>><?= e($sub['name']) ?></option><?php endforeach; ?>
+    </select>
+    <button class="btn ghost small" type="submit">Filter</button>
+  </form>
 </div>
 <?php endif; ?>
 
 <div class="card"><div class="table-wrap"><table>
-  <tr><th>Exam</th><th>Section</th><th>Qs</th><th>Takers</th><th>Status</th><th>Actions</th></tr>
+  <tr><th>Exam</th><th>Section</th><th>Subject</th><th>Qs</th><th>Takers</th><th>Status</th><th>Actions</th></tr>
   <tbody id="exams-tbody">
   <?php foreach ($exams as $x): ?>
   <tr class="exam-row">
     <td><b><?= e($x['title']) ?></b><br><small class="hint"><?= e(mb_strimwidth($x['description'] ?? '', 0, 80, '…')) ?> · <?= $x['time_limit_minutes'] ?> min</small></td>
-    <td><?= e($x['section_name'] ?? 'All') ?></td><td><?= $x['qcount'] ?></td><td><?= $x['takers'] ?></td>
+    <td><?= e($x['section_name'] ?? 'All') ?></td>
+    <td><?= e($x['subject_name'] ?? 'Unspecified') ?></td><td><?= $x['qcount'] ?></td><td><?= $x['takers'] ?></td>
     <td><span class="badge b-<?= e($x['status']) ?>"><?= e($x['status']) ?></span></td>
     <td><div class="btnrow" style="margin:0">
       <a class="btn small" href="teacher_questions.php?exam_id=<?= $x['id'] ?>">Questions</a>
@@ -198,8 +233,8 @@ include __DIR__ . '/includes/header.php';
     </div></td>
   </tr>
   <?php endforeach; ?>
-  <?php if (!$exams): ?><tr class="exam-empty"><td colspan="6" class="hint">No exams yet. Click Create Exam.</td></tr><?php endif; ?>
-  <tr id="exams-nomatch" style="display:none"><td colspan="6" class="hint">No exams match your search.</td></tr>
+  <?php if (!$exams): ?><tr class="exam-empty"><td colspan="7" class="hint">No exams yet. Click Create Exam.</td></tr><?php endif; ?>
+  <tr id="exams-nomatch" style="display:none"><td colspan="7" class="hint">No exams match your search.</td></tr>
   </tbody>
 </table></div></div>
 <script>
@@ -228,7 +263,8 @@ function backupImportCheck(form) {
       var term = input.value.toLowerCase().trim();
       var shown = 0;
       rows.forEach(function (tr) {
-        var text = ((tr.cells[0].textContent || '') + ' ' + (tr.cells[1].textContent || '') + ' ' + (tr.cells[4].textContent || '')).toLowerCase();
+        // Cell indexes: 0 Exam, 1 Section, 2 Subject, 3 Qs, 4 Takers, 5 Status.
+        var text = ((tr.cells[0].textContent || '') + ' ' + (tr.cells[1].textContent || '') + ' ' + (tr.cells[2].textContent || '') + ' ' + (tr.cells[5].textContent || '')).toLowerCase();
         var match = term === '' || text.indexOf(term) !== -1;
         tr.style.display = match ? '' : 'none';
         if (match) shown++;

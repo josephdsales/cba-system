@@ -26,6 +26,7 @@ $flash_msg = flash();
           <a href="admin_teachers.php">Teachers</a>
           <a href="admin_students.php">Students</a>
           <a href="admin_sections.php">Sections</a>
+          <a href="admin_subjects.php">Subjects</a>
           <a href="admin_reports.php">Reports</a>
           <a href="admin_settings.php">Settings</a>
         <?php elseif ($user['role'] === 'teacher'): ?>

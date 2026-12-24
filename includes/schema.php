@@ -128,6 +128,9 @@ function ensure_schema(PDO $db): void {
             SELECT 1 FROM attempts a WHERE a.exam_id=es.exam_id AND a.student_id=es.student_id
             AND a.submitted_at IS NOT NULL AND a.is_remedial=1)');
     } catch (Throwable $e) { /* best-effort */ }
+    // v12 upgrade: subjects + exams.subject_id (the schema files carry it for
+    // a fresh install; this catches a migrate onto an older database).
+    ensure_subjects($db);
 }
 
 // Lightweight runtime migration for live deployments (install.php won't be
@@ -207,6 +210,42 @@ function ensure_exam_import_images(): void {
             created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (batch_id, token)
         )");
+    } catch (Throwable $e) { /* DB unavailable - the calling page will surface it */ }
+}
+
+// v12 upgrade (idempotent): subjects — the admin-managed list a subject on an
+// exam is chosen from (includes/header.php -> admin_subjects.php), plus
+// exams.subject_id (NULL = "Unspecified"). install.php / db_migrate.php build
+// it from the schema files; live deployments get it on first use, so every
+// page whose SQL mentions subjects calls this first.
+//
+// Pass an explicit connection when the caller owns one (ensure_schema() is
+// handed the migrate target, which may not be the global db()); the static
+// guard then only memoises the no-argument, global-db() case. The parameter
+// is deliberately untyped — same as every other helper in this file that
+// takes db() — so offline test doubles can drive it too.
+function ensure_subjects($db = null): void {
+    static $done = false;
+    if ($db === null) {
+        if ($done) return;
+        $done = true;
+        $db = db();
+    }
+    try {
+        $driver = $db->getAttribute(PDO::ATTR_DRIVER_NAME);
+        try {
+            $db->exec('CREATE TABLE IF NOT EXISTS subjects ('
+                . 'id ' . ($driver === 'pgsql' ? 'SERIAL PRIMARY KEY' : 'INT AUTO_INCREMENT PRIMARY KEY') . ', '
+                . 'name VARCHAR(100) NOT NULL UNIQUE, '
+                . 'description VARCHAR(255) NULL, '
+                . 'created_by INT NULL, '
+                . 'created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)');
+        } catch (Throwable $e) { /* exists */ }
+        try { $db->exec('ALTER TABLE exams ADD COLUMN subject_id INT NULL'); } catch (Throwable $e) { /* exists */ }
+        try {
+            $db->exec('ALTER TABLE exams ADD CONSTRAINT fk_exams_subject'
+                . ' FOREIGN KEY (subject_id) REFERENCES subjects(id) ON DELETE SET NULL');
+        } catch (Throwable $e) { /* constraint already there */ }
     } catch (Throwable $e) { /* DB unavailable - the calling page will surface it */ }
 }
 

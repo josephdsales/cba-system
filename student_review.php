@@ -9,11 +9,12 @@ require __DIR__ . '/includes/auth.php';
 require_once __DIR__ . '/includes/schema.php';
 require_once __DIR__ . '/includes/qimages.php';
 ensure_question_images();
+ensure_subjects();
 $user = require_role('student');
 
 $attempt_id = (int)($_GET['attempt_id'] ?? 0);
-$st = db()->prepare("SELECT a.*, e.title, e.description, e.passing_percent FROM attempts a
-    JOIN exams e ON e.id=a.exam_id
+$st = db()->prepare("SELECT a.*, e.title, e.description, e.passing_percent, sub.name AS subject_name
+    FROM attempts a JOIN exams e ON e.id=a.exam_id LEFT JOIN subjects sub ON sub.id=e.subject_id
     WHERE a.id=? AND a.student_id=? AND a.submitted_at IS NOT NULL");
 $st->execute([$attempt_id, $user['id']]);
 $attempt = $st->fetch();
@@ -45,6 +46,9 @@ include __DIR__ . '/includes/header.php';
 <div class="card print-only" style="text-align:center;padding:32px 16px">
   <h2 style="margin:0 0 4px"><?= e($attempt['title']) ?></h2>
   <p style="margin:0 0 16px" class="hint">Examination Result</p>
+  <?php if (trim((string)($attempt['subject_name'] ?? '')) !== ''): ?>
+  <p style="margin:6px 0">Subject: <b><?= e($attempt['subject_name']) ?></b></p>
+  <?php endif; ?>
   <p style="margin:6px 0">Student: <b><?= e($user['fullname']) ?></b></p>
   <p style="margin:6px 0">Date taken: <b><?= e($taken_fmt) ?></b></p>
   <p style="margin:6px 0">Score: <b><?= e($attempt['score']) ?>/<?= e($attempt['total']) ?> (<?= e($attempt['percentage']) ?>%)</b></p>

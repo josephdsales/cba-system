@@ -13,6 +13,16 @@ CREATE TABLE IF NOT EXISTS sections (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Subjects (e.g. Mathematics, Filipino) — admin-managed, tagged on each exam.
+-- An exam with subject_id NULL shows as "Unspecified".
+CREATE TABLE IF NOT EXISTS subjects (
+  id SERIAL PRIMARY KEY,
+  name VARCHAR(100) NOT NULL UNIQUE,
+  description VARCHAR(255) NULL,
+  created_by INT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS users (
   id SERIAL PRIMARY KEY,
   fullname VARCHAR(150) NOT NULL,
@@ -35,6 +45,7 @@ CREATE TABLE IF NOT EXISTS exams (
   description TEXT NULL,
   teacher_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   section_id INT NULL REFERENCES sections(id) ON DELETE SET NULL,
+  subject_id INT NULL REFERENCES subjects(id) ON DELETE SET NULL,
   time_limit_minutes INT NOT NULL DEFAULT 60,
   passing_percent NUMERIC(5,2) NOT NULL DEFAULT 50.00,
   status VARCHAR(10) NOT NULL DEFAULT 'draft'

@@ -28,8 +28,9 @@ function review_load(string $role, int $attemptId, array $user): ?array {
     $teacher = ($role === 'teacher');
 
     if ($teacher) {
-        $st = $db->prepare("SELECT a.*, e.title, e.passing_percent, u.fullname AS student_name
+        $st = $db->prepare("SELECT a.*, e.title, e.passing_percent, u.fullname AS student_name, sub.name AS subject_name
             FROM attempts a JOIN exams e ON e.id=a.exam_id JOIN users u ON u.id=a.student_id
+            LEFT JOIN subjects sub ON sub.id=e.subject_id
             WHERE a.id=? AND e.teacher_id=? AND a.submitted_at IS NOT NULL");
         $st->execute([$attemptId, (int)$user['id']]);
         $attempt = $st->fetch();
@@ -40,8 +41,8 @@ function review_load(string $role, int $attemptId, array $user): ?array {
             FROM questions q LEFT JOIN answers an ON an.question_id=q.id AND an.attempt_id=?
             WHERE q.exam_id=? ORDER BY q.sort_order, q.id");
     } else {
-        $st = $db->prepare("SELECT a.*, e.title, e.passing_percent FROM attempts a
-            JOIN exams e ON e.id=a.exam_id
+        $st = $db->prepare("SELECT a.*, e.title, e.passing_percent, sub.name AS subject_name FROM attempts a
+            JOIN exams e ON e.id=a.exam_id LEFT JOIN subjects sub ON sub.id=e.subject_id
             WHERE a.id=? AND a.student_id=? AND a.submitted_at IS NOT NULL");
         $st->execute([$attemptId, (int)$user['id']]);
         $attempt = $st->fetch();
@@ -102,6 +103,10 @@ function review_blocks(array $load): array {
 
     $line((string)$attempt['title'], 16, true);
     $line($teacher ? 'Student review (with answer key)' : 'Examination Result');
+    // Subject of the exam, when the admin's list has one tagged. Exams that
+    // predate subjects print nothing here rather than a useless placeholder.
+    $subject = trim((string)($attempt['subject_name'] ?? ''));
+    if ($subject !== '') $line('Subject: ' . $subject);
     $blank();
     $line('Student: ' . (string)$attempt['student_name']);
     $line('Date taken: ' . date('m-d-Y H:i:s', strtotime((string)$attempt['submitted_at'])));

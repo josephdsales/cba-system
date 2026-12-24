@@ -9,13 +9,24 @@ require_once __DIR__ . '/includes/schema.php';
 ensure_per_student_retake();
 if (function_exists('ensure_remedial_flag')) ensure_remedial_flag();
 require __DIR__ . '/includes/pdf.php';
+ensure_subjects();
 $user = require_role('student');
 
-// Same rows and ordering as student_scores.php
-$st = db()->prepare("SELECT a.*, e.title, e.passing_percent FROM attempts a
-    JOIN exams e ON e.id=a.exam_id
-    WHERE a.student_id=? AND a.submitted_at IS NOT NULL ORDER BY a.submitted_at DESC");
-$st->execute([$user['id']]);
+// Same rows, same ordering and the SAME subject filter as student_scores.php,
+// so the PDF holds exactly what the page showed (0 = all, -1 = Unspecified).
+$subFilter = (int)($_GET['subject_id'] ?? 0);
+$subSql = '';
+$subParams = [];
+if ($subFilter === -1) {
+    $subSql = ' AND e.subject_id IS NULL';
+} elseif ($subFilter > 0) {
+    $subSql = ' AND e.subject_id=?';
+    $subParams[] = $subFilter;
+}
+$st = db()->prepare("SELECT a.*, e.title, e.passing_percent, sub.name AS subject_name FROM attempts a
+    JOIN exams e ON e.id=a.exam_id LEFT JOIN subjects sub ON sub.id=e.subject_id
+    WHERE a.student_id=? AND a.submitted_at IS NOT NULL" . $subSql . " ORDER BY a.submitted_at DESC");
+$st->execute(array_merge([$user['id']], $subParams));
 $rows = $st->fetchAll();
 
 // Site palette (assets/style.css) so the PDF matches the page
@@ -66,6 +77,7 @@ if ($rows) {
         if (!empty($r['is_remedial']) && $result !== 'FOR CHECKING') $runs[] = [' REMEDIAL', $draftTx];
         $trows[] = [
             ['text' => $r['title'], 'color' => $ink],
+            ['text' => (string)($r['subject_name'] ?? 'Unspecified'), 'color' => $ink],
             ['text' => $r['score'] . '/' . $r['total'], 'color' => $ink],  // page-exact: "32.00/50.00"
             ['text' => $r['percentage'] . '%', 'color' => $ink],           // page-exact: "64.00%"
             ['fill' => $bg, 'runs' => $runs],
@@ -74,10 +86,12 @@ if ($rows) {
     }
     // Header row styled like the page's th (muted, no fill, not bold);
     // borders like --line #e4e7ec. Widths sized for page-exact values —
-    // longest cells: 26-char timestamp (needs >=128 to avoid truncation),
-    // "PASSED REMEDIAL" (~87pt drawn, no clipping in PDF).
-    $pdf->table(['EXAM', 'SCORE', '%', 'RESULT', 'DATE'],
-        [155, 68, 48, 92, 128], $trows, 9,
+    // longest cells: "PASSED REMEDIAL" (~87pt drawn, no clipping in PDF),
+    // "32.00/50.00" and "100.00%" fit, "100.00/100.00" fits, the DATE column
+    // holds a 19-char timestamp exactly (a 26-char one keeps the seconds and
+    // ellipsises only the microseconds). Sum = 495 = the printable width.
+    $pdf->table(['EXAM', 'SUBJECT', 'SCORE', '%', 'RESULT', 'DATE'],
+        [120, 61, 68, 44, 92, 110], $trows, 9,
         ['border' => $line, 'headerFill' => null, 'headerColor' => $muted, 'headerBold' => false]);
 } else {
     $pdf->addLine('No scores yet.', 11, false, 0, $ink);

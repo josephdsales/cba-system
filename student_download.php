@@ -11,6 +11,7 @@ require_once __DIR__ . '/includes/schema.php';
 require_once __DIR__ . '/includes/review_export.php';   // pulls in includes/qimages.php
 require_once __DIR__ . '/includes/docx.php';
 ensure_question_images();
+ensure_subjects();
 $user = require_role('student');
 
 $attempt_id = (int)($_GET['attempt_id'] ?? 0);
