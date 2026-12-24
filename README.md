@@ -136,9 +136,10 @@ How it behaves:
 - **The file contains student grades.** Once results are included it is a class record, not just teaching material — store it accordingly.
 - **Importing always creates new copies.** Every exam in the file becomes a brand-new **Draft** exam under the account doing the import; nothing that already exists is ever updated or deleted. Importing the same file twice simply makes two copies — each with its own copy of the results — so it is always safe to re-import. Publish an imported exam when you want students to see it.
 - **Sections are matched by name.** If the file names a section that does not exist on this server, the exam is imported open to all sections — the confirmation message says how many.
+- **Subjects are matched by name too.** A subject the file names that this server does not have is **added to the admin's subject list** during the import, so a restored exam keeps its subject instead of coming back as *Unspecified*. Nothing that already exists is touched.
 - **No database ids travel in the file**, so a backup can move between servers or between teacher accounts. Any unreadable image is skipped and counted in the confirmation instead of failing the whole import.
 - Imports run inside a transaction: if anything fails halfway, **nothing** is saved.
-- Limits: 40 MB per file, 500 exams and 10 000 questions per import. A large semester with many image-heavy exams can reach that — use the per-exam **Backup** link when it does.
+- Limits: 40 MB per file, 500 exams and 10 000 questions per import. A large semester with many image-heavy exams can reach that — use the per-exam **Backup** link when it does. The server's PHP `upload_max_filesize` must allow at least 40 MB for the upload to reach the app (the Docker image sets it to 48 M); if it is lower, PHP rejects the file before the system can see it.
 
 A backup covers one teacher's exams and their results — student accounts, sections and global settings live in the database and are covered by the usual database backup, not by this file.
 
@@ -187,7 +188,7 @@ The parsing and validation live in `includes/student_import.php` with no databas
 - **Downloads follow the filter.** *⬇ Download All Results (PDF)* carries the selected subject (`student_scores_download.php?subject_id=N`), so the PDF holds exactly the rows on screen, with a **SUBJECT** column. The single-result download (`student_download.php`, PDF or Word) prints `Subject: …` under the title whenever the exam has one — the browser-print slip on the review page shows the same line.
 - **Deleting is guarded.** A subject still used by exams cannot be deleted (the message says how many), so no exam silently loses its tag; retag those exams first.
 - **No manual migration.** The `subjects` table and `exams.subject_id` are created idempotently by `ensure_subjects()` in `includes/schema.php` on first use, and by the schema files on a fresh install.
-- **Backup:** a restored exam comes back as *Unspecified* — backups store the subject id, which means nothing on another server. Retag after a restore.
+- **Backup:** the subject travels **by name** in a backup file; if this server does not have it, the import adds it to the admin's subject list so the restored exam keeps its tag instead of coming back as *Unspecified* (see *Backup & restore* above).
 
 ## Files
 

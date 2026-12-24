@@ -12,6 +12,9 @@
 // POSITION within the exam — ids are local to one database, so a file can be
 // restored on another server or another account. Results for a student who
 // does not exist on the target server are skipped and counted, never invented.
+// The exam's subject travels by NAME beside the section name: a restore
+// matches it against the admin's list and creates it there when the target
+// server does not have it, so a restored exam keeps its label.
 //
 // Import is always additive. Every exam in the file is INSERTed as a NEW
 // draft exam owned by the logged-in teacher; nothing existing is updated or
@@ -24,9 +27,13 @@
 // =============================================
 
 require_once __DIR__ . '/qimages.php';
+require_once __DIR__ . '/schema.php';   // ensure_subjects() on import
 
 // File identity + format version. Bump BACKUP_VERSION when the shape changes;
 // older files stay importable, newer ones are refused with a clear message.
+// subject_name rides along on top of v2 as an additive nullable key: old
+// files simply lack it (imported as Unspecified) and old readers ignore it,
+// so no version bump is needed.
 const BACKUP_FORMAT  = 'cba-teacher-backup';
 const BACKUP_VERSION = 2;   // v2 adds assignments, attempts and answers
 
@@ -39,9 +46,10 @@ const BACKUP_MAX_IMAGE_BYTES = 16777216; // 16 MB data URI ceiling on import
 const BACKUP_QTYPES = ['mcq', 'truefalse', 'identification', 'essay', 'arrangingsteps'];
 
 // Columns carried in the file. Everything else (id, teacher_id, exam_id,
-// created_at) is local to one database — ids from another server are
-// meaningless here, so they are deliberately left out.
-const BACKUP_EXAM_FIELDS = ['title', 'description', 'section_name', 'time_limit_minutes',
+// subject_id, created_at) is local to one database — ids from another server
+// are meaningless here, so they are deliberately left out (the subject travels
+// by name as subject_name instead).
+const BACKUP_EXAM_FIELDS = ['title', 'description', 'section_name', 'subject_name', 'time_limit_minutes',
     'passing_percent', 'status', 'shuffle_questions', 'allow_retake'];
 const BACKUP_QUESTION_FIELDS = ['question_text', 'qtype', 'option_a', 'option_b', 'option_c',
     'option_d', 'steps_data', 'question_image', 'option_a_image', 'option_b_image',
@@ -86,6 +94,29 @@ function backup_flag(mixed $v): int {
     return ($v === 1 || $v === '1' || $v === true) ? 1 : 0;
 }
 
+// Decimal for a DECIMAL(p,s) column ($max = the column's largest value).
+// Both engines throw on an out-of-range numeric ("numeric field overflow" /
+// "Out of range value"), which would abort the WHOLE restore — so a bad
+// number is clamped into range here the way time_limit/passing_percent
+// already are, instead of being trusted to fit.
+function backup_dec(mixed $v, float $max): float {
+    if (!is_numeric($v)) return 0.0;
+    $f = (float)$v;
+    if ($f < 0.0) return 0.0;
+    return $f > $max ? $max : $f;
+}
+
+// Integer for a 32-bit INT column, clamped into its range. MySQL (strict
+// mode) and Postgres both reject an out-of-range integer outright, so one
+// absurd value in an otherwise good file must be narrowed, never sent.
+function backup_int(mixed $v, int $min, int $max, ?int $default = 0): ?int {
+    if (!is_numeric($v)) return $default;
+    $f = (float)$v;
+    if ($f < $min) return $min;
+    if ($f > $max) return $max;
+    return (int)$f;
+}
+
 // Timestamp for a round trip. PDO hands back 'YYYY-MM-DD HH:MM:SS' on MySQL
 // and often '...SS.ffffff' on Postgres; MySQL's TIMESTAMP column has no
 // fractional part, so microseconds are dropped rather than sent back. Anything
@@ -96,6 +127,11 @@ function backup_time(mixed $v): ?string {
     if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/', $s, $m)) return null;
     if (!checkdate((int)$m[2], (int)$m[3], (int)$m[1])) return null;
     if ((int)$m[4] > 23 || (int)$m[5] > 59 || (int)$m[6] > 59) return null;
+    // MySQL's TIMESTAMP only spans 1970–2038-01-19; a year outside the
+    // 1970–2037 window is treated as missing (null) here instead of being
+    // sent, where strict mode would reject it and sink the whole restore.
+    // Postgres would accept it, but a fallback time beats a failed import.
+    if ((int)$m[1] < 1970 || (int)$m[1] > 2037) return null;
     return sprintf('%04d-%02d-%02d %02d:%02d:%02d',
         $m[1], $m[2], $m[3], $m[4], $m[5], $m[6]);
 }
@@ -176,7 +212,10 @@ function backup_attempt_row(array $a): array {
 // One extra query per exam for its questions rather than a single big JOIN:
 // memory stays flat even for a teacher with hundreds of image-heavy exams.
 function backup_exam_rows(int $teacherId, ?int $onlyExamId = null): Generator {
-    $sql = 'SELECT e.*, s.name AS section_name FROM exams e LEFT JOIN sections s ON s.id=e.section_id WHERE e.teacher_id=?';
+    ensure_subjects();   // subjects table must exist before the JOIN below
+    $sql = 'SELECT e.*, s.name AS section_name, sub.name AS subject_name'
+        . ' FROM exams e LEFT JOIN sections s ON s.id=e.section_id'
+        . ' LEFT JOIN subjects sub ON sub.id=e.subject_id WHERE e.teacher_id=?';
     $args = [$teacherId];
     if ($onlyExamId !== null) {
         $sql .= ' AND e.id=?';
@@ -241,8 +280,12 @@ function backup_stream(int $teacherId, string $who, ?int $onlyExamId = null, ?st
     ], $flags);
     // Every field above is an int/ASCII constant/date, and INVALID_UTF8_
     // SUBSTITUTE covers a odd username, so this cannot realistically fail —
-    // but a broken download must never be the result if it somehow does.
-    if ($head === false) $head = '{}';
+    // but a broken download must never be the result if it somehow does:
+    // hand-build the same object from the ASCII constants so the stream is
+    // still valid, importable JSON (a bare '{}' would emit {,"exams":...).
+    if ($head === false) {
+        $head = '{"format":"' . BACKUP_FORMAT . '","version":' . BACKUP_VERSION . '}';
+    }
     echo substr($head, 0, -1) . ',"exams":[';
     $first = true;
     foreach (backup_exam_rows($teacherId, $onlyExamId) as $exam) {
@@ -298,8 +341,8 @@ function backup_normalise_question(array $q, array &$stats): array {
     // NOT trimmed: the app stores the answer key exactly as entered and
     // grades against it verbatim, so a round trip must leave it untouched.
     $out['correct_answer'] = backup_cap($q['correct_answer'] ?? null, 60000, 65000);
-    $out['points'] = is_numeric($q['points'] ?? null) ? max(0, (int)$q['points']) : 1;
-    $out['sort_order'] = is_numeric($q['sort_order'] ?? null) ? (int)$q['sort_order'] : 0;
+    $out['points'] = backup_int($q['points'] ?? null, 0, 2147483647, 1);
+    $out['sort_order'] = backup_int($q['sort_order'] ?? null, -2147483648, 2147483647, 0);
     return $out;
 }
 
@@ -411,7 +454,7 @@ function backup_parse(string $json): array {
                     'question_index' => (int)$idx,
                     'student_answer' => $sa === null ? null : backup_cap($sa, 60000, 65000),
                     'is_correct' => backup_flag($ans['is_correct'] ?? 0),
-                    'points_earned' => is_numeric($ans['points_earned'] ?? null) ? (float)$ans['points_earned'] : 0.0,
+                    'points_earned' => backup_dec($ans['points_earned'] ?? null, 99999999.99),
                 ];
             }
 
@@ -419,17 +462,20 @@ function backup_parse(string $json): array {
                 'username' => $uname,
                 'fullname' => backup_cap($att['fullname'] ?? null, 150),
                 'section_name' => backup_blank_to_null($att['section_name'] ?? null, 100),
-                'score' => is_numeric($att['score'] ?? null) ? (float)$att['score'] : 0.0,
-                'total' => is_numeric($att['total'] ?? null) ? (float)$att['total'] : 0.0,
-                'percentage' => is_numeric($att['percentage'] ?? null) ? (float)$att['percentage'] : 0.0,
+                // Clamped to each column's range: DECIMAL(5,2) percentage,
+                // DECIMAL(8,2) score/total — an out-of-range number would be
+                // rejected by the server and sink the whole restore.
+                'score' => backup_dec($att['score'] ?? null, 99999999.99),
+                'total' => backup_dec($att['total'] ?? null, 99999999.99),
+                'percentage' => backup_dec($att['percentage'] ?? null, 100.0),
                 // started_at is NOT NULL: prefer it, then the submit time,
                 // then now — a bad timestamp must not sink the whole file.
                 'started_at' => backup_time($att['started_at'] ?? null)
                     ?? backup_time($att['submitted_at'] ?? null) ?? date('Y-m-d H:i:s'),
                 'submitted_at' => backup_time($att['submitted_at'] ?? null),
                 'needs_grading' => backup_flag($att['needs_grading'] ?? 0),
-                'shuffle_seed' => is_numeric($att['shuffle_seed'] ?? null) ? (int)$att['shuffle_seed'] : null,
-                'tab_violations' => is_numeric($att['tab_violations'] ?? null) ? max(0, (int)$att['tab_violations']) : 0,
+                'shuffle_seed' => backup_int($att['shuffle_seed'] ?? null, -2147483648, 2147483647, null),
+                'tab_violations' => backup_int($att['tab_violations'] ?? null, 0, 2147483647, 0),
                 'auto_submitted' => backup_flag($att['auto_submitted'] ?? 0),
                 'is_remedial' => backup_flag($att['is_remedial'] ?? 0),
                 'answers' => $answers,
@@ -441,6 +487,7 @@ function backup_parse(string $json): array {
             'title' => $title,
             'description' => backup_blank_to_null($ex['description'] ?? null, 60000, 65000),
             'section_name' => backup_blank_to_null($ex['section_name'] ?? null, 100),
+            'subject_name' => backup_blank_to_null($ex['subject_name'] ?? null, 100),
             'time_limit_minutes' => is_numeric($ex['time_limit_minutes'] ?? null)
                 ? max(1, min(10080, (int)$ex['time_limit_minutes'])) : 60,
             // Always a float: min()/max() would hand back an int when the
@@ -472,6 +519,20 @@ function backup_section_map(int $teacherId): array {
     return $map;
 }
 
+// name => id for every subject the admin has created. Keys are lower-cased so
+// a name still matches across MySQL/Postgres collations. Missing subjects are
+// created by the import itself (see backup_subject_map usage below), so this
+// map is rebuilt per import.
+function backup_subject_map(): array {
+    $map = [];
+    $st = db()->prepare('SELECT id, name FROM subjects');
+    $st->execute([]);
+    foreach ($st->fetchAll() as $r) {
+        $map[mb_strtolower((string)$r['name'])] = (int)$r['id'];
+    }
+    return $map;
+}
+
 // INSERT every exam from the file as a new draft owned by $teacherId, along
 // with its assignments and results. Never UPDATEs or DELETEs anything — that
 // is the whole safety story. Results are re-attached by looking the student
@@ -479,14 +540,19 @@ function backup_section_map(int $teacherId): array {
 // a student who does not exist here is skipped and counted, never invented.
 function backup_import(array $exams, int $teacherId, array $sectionMap): array {
     $out = ['exams' => 0, 'questions' => 0, 'assignments' => 0, 'results' => 0,
-        'no_section' => 0, 'missing_students' => 0, 'skipped_assignments' => 0,
-        'skipped_attempts' => 0, 'skipped_answers' => 0, 'error' => null];
+        'no_section' => 0, 'subjects_created' => 0, 'missing_students' => 0,
+        'skipped_assignments' => 0, 'skipped_attempts' => 0, 'skipped_answers' => 0,
+        'error' => null];
     if ($exams === []) {
         $out['error'] = 'The backup contains no exams.';
         return $out;
     }
 
     $pdo = db();
+    // Subjects travel by name: make sure the table exists before we try to
+    // match/create any. Runs before beginTransaction() because CREATE TABLE
+    // on MySQL implicitly commits.
+    ensure_subjects();
     try {
         $pdo->beginTransaction();
 
@@ -499,9 +565,11 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
             $students[mb_strtolower((string)$r['username'])] = (int)$r['id'];
         }
         $missing = [];
+        // subject name => id for matching/creating during this import.
+        $subjects = backup_subject_map();
 
-        $examSql = 'INSERT INTO exams (title, description, teacher_id, section_id, time_limit_minutes,'
-            . ' passing_percent, status, shuffle_questions, allow_retake) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)';
+        $examSql = 'INSERT INTO exams (title, description, teacher_id, section_id, subject_id, time_limit_minutes,'
+            . ' passing_percent, status, shuffle_questions, allow_retake) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
         // Postgres can't use lastInsertId() for a plain INSERT (the sequence
         // name is unknown), so ask for the id back instead — the same
         // RETURNING pattern teacher_results.php already uses for this exact
@@ -510,6 +578,12 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
         $wantId = db_driver() === 'pgsql';
         if ($wantId) $examSql .= ' RETURNING id';
         $examIns = $pdo->prepare($examSql);
+
+        // A subject missing here is created (name only, importing teacher as
+        // owner) so the restored exam keeps its label instead of Unspecified.
+        $subSql = 'INSERT INTO subjects (name, description, created_by) VALUES (?, ?, ?)';
+        if ($wantId) $subSql .= ' RETURNING id';
+        $subIns = $pdo->prepare($subSql);
 
         $qSql = 'INSERT INTO questions (exam_id, question_text, qtype, option_a, option_b, option_c, option_d,'
             . ' steps_data, question_image, option_a_image, option_b_image, option_c_image, option_d_image,'
@@ -534,8 +608,26 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
                 if (isset($sectionMap[$key])) $sectionId = $sectionMap[$key];
                 else $out['no_section']++; // section absent on this server
             }
+            // Subject travels by name: match the admin's list, create it when
+            // missing, and remember the id so the same subject isn't created
+            // twice within one import.
+            $subjectId = null;
+            if ($ex['subject_name'] !== null) {
+                $sname = trim($ex['subject_name']);
+                if ($sname !== '') {
+                    $skey = mb_strtolower($sname);
+                    if (isset($subjects[$skey])) {
+                        $subjectId = $subjects[$skey];
+                    } else {
+                        $subIns->execute([$sname, null, $teacherId]);
+                        $subjectId = $wantId ? (int)$subIns->fetchColumn() : (int)$pdo->lastInsertId();
+                        $subjects[$skey] = $subjectId;
+                        $out['subjects_created']++;
+                    }
+                }
+            }
             $examIns->execute([
-                $ex['title'], $ex['description'], $teacherId, $sectionId,
+                $ex['title'], $ex['description'], $teacherId, $sectionId, $subjectId,
                 $ex['time_limit_minutes'], $ex['passing_percent'],
                 'draft', // always: a restore must never publish to students
                 $ex['shuffle_questions'], $ex['allow_retake'],
@@ -607,10 +699,13 @@ function backup_import(array $exams, int $teacherId, array $sectionMap): array {
         $pdo->commit();
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
+        // The raw exception can carry SQL/schema detail — keep it in the
+        // server log for the operator, show the teacher a safe summary.
+        error_log('[backup import] ' . $e->getMessage());
         $out = ['exams' => 0, 'questions' => 0, 'assignments' => 0, 'results' => 0,
-            'no_section' => 0, 'missing_students' => 0, 'skipped_assignments' => 0,
-            'skipped_attempts' => 0, 'skipped_answers' => 0,
-            'error' => 'Import failed and nothing was saved: ' . $e->getMessage()];
+            'no_section' => 0, 'subjects_created' => 0, 'missing_students' => 0,
+            'skipped_assignments' => 0, 'skipped_attempts' => 0, 'skipped_answers' => 0,
+            'error' => 'Import failed and nothing was saved. Details were written to the server log.'];
     }
     return $out;
 }

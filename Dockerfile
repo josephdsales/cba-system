@@ -11,12 +11,14 @@ RUN apt-get update && apt-get install -y libzip-dev libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # PHP's default upload_max_filesize is 2 MB, which rejects big photos before
-# the app ever sees them. Accept up to 8 MB per file (a question carries at most
-# 5 images) and let the app compress each one down to its 2 MB storage target.
-# post_max_size must cover all files in one POST; memory_limit covers GD
+# the app ever sees them. The app applies its own ceilings (8 MB per image,
+# compressed to a 2 MB storage target; 40 MB per backup file), so PHP's
+# per-file limit only has to clear the largest of those — 48 M, matching
+# post_max_size below. Raising it does not loosen the app's own checks.
+# post_max_size must cover all fields in one POST; memory_limit covers GD
 # decoding an 8 MB photo.
 RUN { \
-      echo 'upload_max_filesize = 8M'; \
+      echo 'upload_max_filesize = 48M'; \
       echo 'post_max_size = 48M'; \
       echo 'memory_limit = 512M'; \
     } > /usr/local/etc/php/conf.d/uploads.ini

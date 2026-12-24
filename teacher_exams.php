@@ -82,7 +82,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $f = $_FILES['backup_file'] ?? null;
         $err = (int)($f['error'] ?? UPLOAD_ERR_NO_FILE);
         if ($err === UPLOAD_ERR_NO_FILE) set_flash('Choose a backup (.json) file first.');
-        elseif ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) set_flash('That file is too large for the server (limit 40 MB).');
+        elseif ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) set_flash('That file is too large for the server (backup limit 40 MB — if this file is smaller, PHP\'s upload_max_filesize is set lower).');
         elseif ($err !== UPLOAD_ERR_OK) set_flash('Upload failed (error ' . $err . ').');
         elseif ((int)($f['size'] ?? 0) > BACKUP_MAX_BYTES) set_flash('Backup files are limited to 40 MB.');
         elseif (!is_uploaded_file($f['tmp_name'] ?? '')) set_flash('Upload failed.');
@@ -101,6 +101,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         . $res['results'] . ' result(s) added as NEW drafts — nothing already here was changed.';
                     if ($res['no_section']) $msg .= ' ' . $res['no_section']
                         . ' exam(s) had no matching section here and are open to all sections.';
+                    if ($res['subjects_created']) $msg .= ' ' . $res['subjects_created']
+                        . ' subject(s) not on this server were added to the subject list.';
                     if ($res['missing_students']) $msg .= ' ' . $res['missing_students']
                         . ' student(s) in the file do not exist here, so their assignments and results were skipped.';
                     if ($pstats['dropped_images']) $msg .= ' ' . $pstats['dropped_images']
